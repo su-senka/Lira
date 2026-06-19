@@ -1,0 +1,490 @@
+#include "compiler.hpp"
+#include <stdexcept>
+#include <cstdlib> // strtod
+
+namespace lira {
+
+std::vector<Function> Compiler::compile(const std::vector<StmtPtr>& statements) {
+    // Initialize with a single "main" function context.
+    functions_.clear();
+    FunctionContext mainCtx;
+    mainCtx.arity = 0;
+    mainCtx.scopeDepth = 0;
+    mainCtx.enclosing = -1;
+    functions_.push_back(std::move(mainCtx));
+    current_ = 0;
+
+    // Compile all top-level statements.
+    for (const auto& stmt : statements) {
+        compile_stmt(stmt.get());
+    }
+
+    // Ensure each function ends with RETURN.
+    for (auto& fctx : functions_) {
+        if (fctx.chunk.code.empty() ||
+            static_cast<OpCode>(fctx.chunk.code.back()) != OpCode::RETURN) {
+            fctx.chunk.write(static_cast<uint8_t>(OpCode::RETURN), 0);
+        }
+    }
+
+    // Move FunctionContext into public Function type.
+    std::vector<Function> out;
+    out.reserve(functions_.size());
+    for (auto& fctx : functions_) {
+        Function fn;
+        fn.chunk = std::move(fctx.chunk);
+        fn.arity = fctx.arity;
+        fn.upvalues = std::move(fctx.upvalues);
+        out.push_back(std::move(fn));
+    }
+    return out;
+}
+
+// ===== Emission helpers =====
+
+void Compiler::emit(OpCode op, int line) {
+    current_func().chunk.write(static_cast<uint8_t>(op), line);
+}
+
+void Compiler::emit_u8(uint8_t byte, int line) {
+    current_func().chunk.write(byte, line);
+}
+
+int Compiler::emit_jump(OpCode op, int line) {
+    emit(op, line);
+    emit_u8(0xFF, line); // high byte placeholder
+    emit_u8(0xFF, line); // low byte placeholder
+    return static_cast<int>(current_func().chunk.code.size()) - 2;
+}
+
+void Compiler::patch_jump(int idx) {
+    int jump = static_cast<int>(current_func().chunk.code.size()) - idx - 2;
+    if (jump < 0 || jump > 0xFFFF) {
+        throw std::runtime_error("Jump distance out of 16-bit range.");
+    }
+    current_func().chunk.code[idx]     = (jump >> 8) & 0xFF;
+    current_func().chunk.code[idx + 1] = jump & 0xFF;
+}
+
+void Compiler::emit_loop(int loop_start, int line) {
+    emit(OpCode::LOOP, line);
+    // +2 for the two operand bytes we're about to emit
+    int offset = static_cast<int>(current_func().chunk.code.size()) - loop_start + 2;
+    if (offset > 0xFFFF) throw std::runtime_error("Loop body too large.");
+    emit_u8((offset >> 8) & 0xFF, line);
+    emit_u8(offset & 0xFF, line);
+}
+
+int Compiler::emit_constant(const Value& v, int line) {
+    int index = current_func().chunk.add_constant(v);
+    emit(OpCode::CONSTANT, line);
+    emit_u8(static_cast<uint8_t>(index), line); // TODO: widen if >255 constants
+    return index;
+}
+
+// ===== Locals / Upvalues =====
+
+int Compiler::resolve_local(int funcIndex, const Token& name) const {
+    const auto& fn = functions_[funcIndex];
+    const auto& locals = fn.locals;
+    for (int i = static_cast<int>(locals.size()) - 1; i >= 0; --i) {
+        if (locals[i].name.lexeme == name.lexeme) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int Compiler::add_upvalue(FunctionContext& fn, uint8_t index, bool isLocal) {
+    // If already have this upvalue, reuse its index.
+    for (int i = 0; i < static_cast<int>(fn.upvalues.size()); ++i) {
+        const auto& uv = fn.upvalues[i];
+        if (uv.index == index && uv.isLocal == isLocal) {
+            return i;
+        }
+    }
+
+    fn.upvalues.push_back(UpvalueDesc{index, isLocal});
+    return static_cast<int>(fn.upvalues.size()) - 1;
+}
+
+int Compiler::resolve_upvalue(int funcIndex, const Token& name) {
+    const int enclosing = functions_[funcIndex].enclosing;
+    if (enclosing == -1) {
+        return -1; // no enclosing function
+    }
+
+    // First, try to resolve as a local in the enclosing function.
+    int localIndex = resolve_local(enclosing, name);
+    if (localIndex != -1) {
+        functions_[enclosing].locals[localIndex].isCaptured = true;
+        return add_upvalue(functions_[funcIndex],
+                           static_cast<uint8_t>(localIndex),
+                           /*isLocal*/true);
+    }
+
+    // Then, try to resolve as an upvalue in the enclosing function.
+    int upIndex = resolve_upvalue(enclosing, name);
+    if (upIndex != -1) {
+        return add_upvalue(functions_[funcIndex],
+                           static_cast<uint8_t>(upIndex),
+                           /*isLocal*/false);
+    }
+
+    return -1; // not found
+}
+
+void Compiler::add_local(const Token& name) {
+    Local local{name, current_func().scopeDepth, false};
+    current_func().locals.push_back(std::move(local));
+}
+
+// ===== Statement compilation =====
+
+void Compiler::compile_stmt(const Stmt* stmt) {
+    if (auto s = dynamic_cast<const FnDeclStmt*>(stmt)) {
+        compile_fn_decl(s);
+    } else if (auto s = dynamic_cast<const LetStmt*>(stmt)) {
+        compile_let(s);
+    } else if (auto s = dynamic_cast<const ReturnStmt*>(stmt)) {
+        compile_return(s);
+    } else if (auto s = dynamic_cast<const BlockStmt*>(stmt)) {
+        compile_block_stmt(s);
+    } else if (auto s = dynamic_cast<const IfStmt*>(stmt)) {
+        compile_if(s);
+    } else if (auto s = dynamic_cast<const WhileStmt*>(stmt)) {
+        compile_while(s);
+    } else if (auto s = dynamic_cast<const ExprStmt*>(stmt)) {
+        compile_expr_stmt(s);
+    } else {
+        throw std::runtime_error("Unknown statement type in compiler.");
+    }
+}
+
+void Compiler::compile_let(const LetStmt* stmt) {
+    // Compile initializer: leaves value on stack.
+    compile_expr(stmt->initializer.get());
+
+    // Allocate a local slot in the current function.
+    add_local(stmt->name);
+    // The value stays on the stack at [base + slot].
+}
+
+void Compiler::compile_expr_stmt(const ExprStmt* stmt) {
+    compile_expr(stmt->expression.get());
+    // At the top-level scope of the main script (scopeDepth == 0 and not inside
+    // any function), expression results are left on the stack so that the VM can
+    // return the program's last evaluated value.  Everywhere else (inside blocks,
+    // loop bodies, function bodies) the result must be discarded so it doesn't
+    // corrupt the stack across iterations or calls.
+    if (current_func().scopeDepth > 0) {
+        emit(OpCode::POP, 0);
+    }
+}
+
+void Compiler::compile_fn_decl(const FnDeclStmt* stmt) {
+    // Declare the local BEFORE compiling the body so the body can capture
+    // this name as an upvalue, enabling direct recursion.
+    add_local(stmt->name);
+
+    int fnIndex = compile_function(stmt->params, stmt->body, stmt->name.line);
+
+    // MAKE_CLOSURE pushes the closure value onto the stack, filling the slot
+    // that add_local reserved above.
+    emit(OpCode::MAKE_CLOSURE, stmt->name.line);
+    emit_u8(static_cast<uint8_t>(fnIndex), stmt->name.line);
+}
+
+void Compiler::compile_return(const ReturnStmt* stmt) {
+    if (stmt->value) {
+        compile_expr(stmt->value.get());
+    } else {
+        // return with no value pushes nil
+        emit_constant(std::monostate{}, stmt->keyword.line);
+    }
+    emit(OpCode::RETURN, stmt->keyword.line);
+}
+
+void Compiler::compile_block_stmt(const BlockStmt* stmt) {
+    // Enter new scope
+    current_func().scopeDepth++;
+
+    // Compile all statements in the block
+    for (const auto& s : stmt->statements) {
+        compile_stmt(s.get());
+    }
+
+    // Exit scope: pop locals defined in this block
+    while (!current_func().locals.empty() &&
+           current_func().locals.back().depth > current_func().scopeDepth - 1) {
+        current_func().locals.pop_back();
+        emit(OpCode::POP, 0);
+    }
+
+    current_func().scopeDepth--;
+}
+
+void Compiler::compile_if(const IfStmt* stmt) {
+    int line = stmt->if_token.line;
+
+    compile_expr(stmt->condition.get());         // push condition
+
+    int then_jump = emit_jump(OpCode::JUMP_IF_FALSE, line);
+    emit(OpCode::POP, line);                     // pop truthy condition
+    compile_stmt(stmt->then_branch.get());
+
+    // Always emit a jump after the then-branch so the else-path POP below is
+    // only reached when the condition was false (jumped here via then_jump).
+    int else_jump = emit_jump(OpCode::JUMP, line);
+
+    patch_jump(then_jump);
+    emit(OpCode::POP, line);                     // pop falsy condition
+
+    if (stmt->else_branch) {
+        compile_stmt(stmt->else_branch.get());
+    }
+
+    patch_jump(else_jump);
+}
+
+void Compiler::compile_while(const WhileStmt* stmt) {
+    int line = stmt->while_token.line;
+
+    int loop_start = static_cast<int>(current_func().chunk.code.size());
+
+    compile_expr(stmt->condition.get());         // push condition
+    int exit_jump = emit_jump(OpCode::JUMP_IF_FALSE, line);
+    emit(OpCode::POP, line);                     // pop truthy condition
+
+    compile_stmt(stmt->body.get());
+
+    emit_loop(loop_start, line);                 // jump back to condition
+
+    patch_jump(exit_jump);
+    emit(OpCode::POP, line);                     // pop falsy condition
+}
+
+// ===== Expression compilation =====
+
+void Compiler::compile_expr(const Expr* expr) {
+    if (auto e = dynamic_cast<const LiteralExpr*>(expr)) {
+        compile_literal(e);
+    } else if (auto e = dynamic_cast<const VariableExpr*>(expr)) {
+        compile_variable(e);
+    } else if (auto e = dynamic_cast<const UnaryExpr*>(expr)) {
+        compile_unary(e);
+    } else if (auto e = dynamic_cast<const BinaryExpr*>(expr)) {
+        compile_binary(e);
+    } else if (auto e = dynamic_cast<const LogicalExpr*>(expr)) {
+        compile_logical(e);
+    } else if (auto e = dynamic_cast<const GroupingExpr*>(expr)) {
+        compile_grouping(e);
+    } else if (auto e = dynamic_cast<const CallExpr*>(expr)) {
+        compile_call(e);
+    } else if (auto e = dynamic_cast<const FnExpr*>(expr)) {
+        compile_fn_expr(e);
+    } else {
+        throw std::runtime_error("Unknown expression type in compiler.");
+    }
+}
+
+void Compiler::compile_literal(const LiteralExpr* expr) {
+    const Token& tok = expr->value;
+    Value v;
+
+    switch (tok.type) {
+        case TokenType::NUMBER: {
+            char* end = nullptr;
+            double d = std::strtod(tok.lexeme.c_str(), &end);
+            v = d;
+            break;
+        }
+        case TokenType::STRING:
+            v = tok.lexeme;
+            break;
+        case TokenType::TRUE_:
+            v = true;
+            break;
+        case TokenType::FALSE_:
+            v = false;
+            break;
+        default:
+            v = std::monostate{}; // nil
+            break;
+    }
+
+    emit_constant(v, /*line*/0);
+}
+
+void Compiler::compile_variable(const VariableExpr* expr) {
+    // Try local first.
+    int localSlot = resolve_local(current_, expr->name);
+    if (localSlot >= 0) {
+        emit(OpCode::LOAD_LOCAL, /*line*/0);
+        emit_u8(static_cast<uint8_t>(localSlot), /*line*/0);
+        return;
+    }
+
+    // Try upvalue.
+    int upIndex = resolve_upvalue(current_, expr->name);
+    if (upIndex >= 0) {
+        emit(OpCode::LOAD_UPVALUE, /*line*/0);
+        emit_u8(static_cast<uint8_t>(upIndex), /*line*/0);
+        return;
+    }
+
+    // Future: resolve globals; for now, treat as error.
+    throw std::runtime_error("Unresolved variable: " + expr->name.lexeme);
+}
+
+void Compiler::compile_unary(const UnaryExpr* expr) {
+    compile_expr(expr->right.get());
+
+    switch (expr->op.type) {
+        case TokenType::BANG:
+            emit(OpCode::NOT, /*line*/0);
+            break;
+        case TokenType::MINUS:
+            emit(OpCode::NEGATE, /*line*/0);
+            break;
+        default:
+            throw std::runtime_error("Unsupported unary operator.");
+    }
+}
+
+void Compiler::compile_binary(const BinaryExpr* expr) {
+    // Assignment is stored as BinaryExpr(VariableExpr, EQUAL, value) by the parser.
+    if (expr->op.type == TokenType::EQUAL) {
+        compile_expr(expr->right.get());  // compile value; SET_* peeks, so it stays on stack
+
+        const auto* var = dynamic_cast<const VariableExpr*>(expr->left.get());
+        if (!var) throw std::runtime_error("Invalid assignment target.");
+
+        int slot = resolve_local(current_, var->name);
+        if (slot >= 0) {
+            emit(OpCode::SET_LOCAL, expr->op.line);
+            emit_u8(static_cast<uint8_t>(slot), expr->op.line);
+            return;
+        }
+        int up = resolve_upvalue(current_, var->name);
+        if (up >= 0) {
+            emit(OpCode::SET_UPVALUE, expr->op.line);
+            emit_u8(static_cast<uint8_t>(up), expr->op.line);
+            return;
+        }
+        throw std::runtime_error("Unresolved variable in assignment: " + var->name.lexeme);
+    }
+
+    compile_expr(expr->left.get());
+    compile_expr(expr->right.get());
+
+    switch (expr->op.type) {
+        case TokenType::PLUS:          emit(OpCode::ADD, /*line*/0); break;
+        case TokenType::MINUS:         emit(OpCode::SUB, /*line*/0); break;
+        case TokenType::STAR:          emit(OpCode::MUL, /*line*/0); break;
+        case TokenType::SLASH:         emit(OpCode::DIV, /*line*/0); break;
+        case TokenType::EQUAL_EQUAL:   emit(OpCode::EQUAL, /*line*/0); break;
+        case TokenType::BANG_EQUAL:    emit(OpCode::NOT_EQUAL, /*line*/0); break;
+        case TokenType::GREATER:       emit(OpCode::GREATER, /*line*/0); break;
+        case TokenType::GREATER_EQUAL: emit(OpCode::GREATER_EQUAL, /*line*/0); break;
+        case TokenType::LESS:          emit(OpCode::LESS, /*line*/0); break;
+        case TokenType::LESS_EQUAL:    emit(OpCode::LESS_EQUAL, /*line*/0); break;
+        default:
+            throw std::runtime_error("Unsupported binary operator.");
+    }
+}
+
+void Compiler::compile_logical(const LogicalExpr* expr) {
+    int line = expr->op.line;
+    compile_expr(expr->left.get());
+
+    if (expr->op.type == TokenType::AND_AND) {
+        // Short-circuit: if left is falsy it stays on the stack as the result.
+        int end_jump = emit_jump(OpCode::JUMP_IF_FALSE, line);
+        emit(OpCode::POP, line);          // discard truthy left; right becomes result
+        compile_expr(expr->right.get());
+        patch_jump(end_jump);
+    } else {
+        // OR: if left is truthy it stays on the stack as the result.
+        int else_jump = emit_jump(OpCode::JUMP_IF_FALSE, line); // left is false → try right
+        int end_jump  = emit_jump(OpCode::JUMP, line);           // left is true  → skip right
+        patch_jump(else_jump);
+        emit(OpCode::POP, line);          // discard falsy left; right becomes result
+        compile_expr(expr->right.get());
+        patch_jump(end_jump);
+    }
+}
+
+void Compiler::compile_grouping(const GroupingExpr* expr) {
+    compile_expr(expr->expression.get());
+}
+
+void Compiler::compile_call(const CallExpr* expr) {
+    // callee
+    compile_expr(expr->callee.get());
+    // arguments
+    for (const auto& arg : expr->arguments) {
+        compile_expr(arg.get());
+    }
+
+    uint8_t argc = static_cast<uint8_t>(expr->arguments.size());
+    emit(OpCode::CALL, /*line*/0);
+    emit_u8(argc, /*line*/0);
+}
+
+// ===== Function compilation =====
+
+// compile_fn_expr: called when encountering fn(params) { body }
+// It compiles the function and then emits MAKE_CLOSURE <fnIndex>
+void Compiler::compile_fn_expr(const FnExpr* expr) {
+    int fnIndex = compile_function(expr->params, expr->body, expr->fn_token.line);
+
+    // Emit a MAKE_CLOSURE instruction with the function index operand.
+    emit(OpCode::MAKE_CLOSURE, expr->fn_token.line);
+    emit_u8(static_cast<uint8_t>(fnIndex), expr->fn_token.line);
+}
+
+// compile_function: Creates a new function context, compiles the body,
+// and returns the function index. Used by both FnExpr and FnDeclStmt.
+int Compiler::compile_function(const std::vector<Token>& params,
+                                const std::vector<StmtPtr>& body,
+                                int line) {
+    // Create new context for function.
+    FunctionContext ctx;
+    ctx.arity = static_cast<int>(params.size());
+    ctx.scopeDepth = 0;
+    ctx.enclosing = current_;
+
+    // Add parameters as locals in order.
+    for (const auto& param : params) {
+        ctx.locals.push_back(Local{param, 0, false});
+    }
+
+    // Append to functions_ and switch current_ temporarily.
+    functions_.push_back(std::move(ctx));
+    int fnIndex = static_cast<int>(functions_.size()) - 1;
+
+    int enclosing = current_;
+    current_ = fnIndex;
+
+    // Compile function body (statements, not a single expression).
+    for (const auto& stmt : body) {
+        compile_stmt(stmt.get());
+    }
+
+    // Ensure function ends with RETURN (if not already present).
+    // Note: explicit returns are now required, but we add a safety return.
+    if (functions_[fnIndex].chunk.code.empty() ||
+        static_cast<OpCode>(functions_[fnIndex].chunk.code.back()) != OpCode::RETURN) {
+        // Implicit return nil at end of function
+        emit_constant(std::monostate{}, line);
+        emit(OpCode::RETURN, line);
+    }
+
+    // Restore enclosing context.
+    current_ = enclosing;
+
+    return fnIndex;
+}
+
+} // namespace lira

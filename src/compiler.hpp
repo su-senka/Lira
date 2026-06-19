@@ -1,0 +1,109 @@
+#pragma once
+
+#include <vector>
+#include <memory>
+#include <cstdint>
+#include "ast.hpp"
+#include "chunk.hpp"
+#include "opcode.hpp"
+#include "value.hpp"
+
+namespace lira {
+
+// Description of a single upvalue in a function.
+struct UpvalueDesc {
+    uint8_t index;  // index of the captured variable
+    bool isLocal;   // true: from enclosing function's locals; false: from enclosing function's upvalues
+};
+
+// A compiled function/block prototype.
+struct Function {
+    Chunk chunk;
+    int arity = 0;
+    std::vector<UpvalueDesc> upvalues; // metadata for closures
+};
+
+// The compiler lowers AST -> a set of function prototypes.
+// functions[0] is the "main" script function.
+class Compiler {
+public:
+    Compiler() = default;
+
+    // Compile a whole program (sequence of statements).
+    // Returns a vector of functions; functions[0] is the top-level.
+    std::vector<Function> compile(const std::vector<StmtPtr>& statements);
+
+private:
+    struct Local {
+        Token name;
+        int depth;       // scope depth
+        bool isCaptured; // whether this local is captured by any inner function
+    };
+
+    struct FunctionContext {
+        Chunk chunk;
+        int arity = 0;
+
+        std::vector<Local> locals;
+        std::vector<UpvalueDesc> upvalues;
+
+        int scopeDepth = 0;
+        int enclosing = -1; // index into functions_ of enclosing function, or -1 for top-level
+    };
+
+    std::vector<FunctionContext> functions_;
+    int current_ = 0; // index into functions_
+
+    FunctionContext& current_func() { return functions_[current_]; }
+    const FunctionContext& current_func() const { return functions_[current_]; }
+
+    // Emission helpers
+    void emit(OpCode op, int line);
+    void emit_u8(uint8_t value, int line);
+    int  emit_constant(const Value& v, int line);
+
+    // Jump helpers — all jumps use a 16-bit big-endian offset operand.
+    // emit_jump writes the opcode + two placeholder bytes and returns the
+    // index of the first placeholder so patch_jump can fill it in later.
+    int  emit_jump(OpCode op, int line);
+    void patch_jump(int placeholder_index);
+    // emit_loop writes a backward jump to loop_start (the bytecode index of
+    // the first instruction of the loop condition).
+    void emit_loop(int loop_start, int line);
+
+    // High-level compilation
+    void compile_stmt(const Stmt* stmt);
+    void compile_expr(const Expr* expr);
+
+    // Statements
+    void compile_fn_decl(const FnDeclStmt* stmt);
+    void compile_let(const LetStmt* stmt);
+    void compile_return(const ReturnStmt* stmt);
+    void compile_block_stmt(const BlockStmt* stmt);
+    void compile_if(const IfStmt* stmt);
+    void compile_while(const WhileStmt* stmt);
+    void compile_expr_stmt(const ExprStmt* stmt);
+
+    // Expressions
+    void compile_literal(const LiteralExpr* expr);
+    void compile_variable(const VariableExpr* expr);
+    void compile_unary(const UnaryExpr* expr);
+    void compile_binary(const BinaryExpr* expr);
+    void compile_logical(const LogicalExpr* expr);
+    void compile_grouping(const GroupingExpr* expr);
+    void compile_call(const CallExpr* expr);
+    void compile_fn_expr(const FnExpr* expr);
+
+    // Function compilation helper
+    int compile_function(const std::vector<Token>& params,
+                        const std::vector<StmtPtr>& body,
+                        int line);
+
+    // Locals / upvalues
+    int resolve_local(int funcIndex, const Token& name) const;
+    int resolve_upvalue(int funcIndex, const Token& name);
+    int add_upvalue(FunctionContext& fn, uint8_t index, bool isLocal);
+    void add_local(const Token& name);
+};
+
+} // namespace lira
