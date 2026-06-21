@@ -8,7 +8,8 @@ enum class TokenType {
     // Single-character tokens
     LEFT_PAREN, RIGHT_PAREN,
     LEFT_BRACE, RIGHT_BRACE,
-    COMMA, SEMICOLON,
+    LEFT_BRACKET, RIGHT_BRACKET,
+    COMMA, SEMICOLON, COLON, DOT,
 
     // Operators
     PLUS, MINUS, STAR, SLASH, PERCENT,
@@ -28,6 +29,7 @@ enum class TokenType {
 
     // Keywords
     LET,
+    VAR,
     FN,
     RETURN,
     IF,
@@ -57,8 +59,12 @@ inline std::string_view token_type_to_string(const TokenType type) {
         case TokenType::RIGHT_PAREN: return "RIGHT_PAREN";
         case TokenType::LEFT_BRACE: return "LEFT_BRACE";
         case TokenType::RIGHT_BRACE: return "RIGHT_BRACE";
+        case TokenType::LEFT_BRACKET:  return "LEFT_BRACKET";
+        case TokenType::RIGHT_BRACKET: return "RIGHT_BRACKET";
         case TokenType::COMMA: return "COMMA";
         case TokenType::SEMICOLON: return "SEMICOLON";
+        case TokenType::COLON: return "COLON";
+        case TokenType::DOT:   return "DOT";
         case TokenType::PLUS: return "PLUS";
         case TokenType::MINUS: return "MINUS";
         case TokenType::STAR: return "STAR";
@@ -81,6 +87,7 @@ inline std::string_view token_type_to_string(const TokenType type) {
         case TokenType::FALSE_: return "FALSE";
         case TokenType::NIL: return "NIL";
         case TokenType::LET: return "LET";
+        case TokenType::VAR: return "VAR";
         case TokenType::FN: return "FN";
         case TokenType::RETURN: return "RETURN";
         case TokenType::IF:     return "IF";

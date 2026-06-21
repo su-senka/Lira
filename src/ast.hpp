@@ -97,6 +97,47 @@ struct CallExpr : Expr {
     void accept(ExprVisitor& v) const override;
 };
 
+// Array literal: [e1, e2, ...]
+struct ArrayExpr : Expr {
+    Token bracket;
+    std::vector<ExprPtr> elements;
+
+    ArrayExpr(Token bracket, std::vector<ExprPtr> elems)
+        : bracket(std::move(bracket)), elements(std::move(elems)) {}
+    void accept(ExprVisitor& v) const override;
+};
+
+// Index expression: object[index]
+struct IndexExpr : Expr {
+    ExprPtr object;
+    ExprPtr index;
+    Token bracket;
+
+    IndexExpr(ExprPtr obj, ExprPtr idx, Token bracket)
+        : object(std::move(obj)), index(std::move(idx)), bracket(std::move(bracket)) {}
+    void accept(ExprVisitor& v) const override;
+};
+
+// Record literal: { key: value, ... }
+struct RecordExpr : Expr {
+    Token brace;
+    std::vector<std::pair<Token, ExprPtr>> fields;
+
+    RecordExpr(Token brace, std::vector<std::pair<Token, ExprPtr>> fields)
+        : brace(std::move(brace)), fields(std::move(fields)) {}
+    void accept(ExprVisitor& v) const override;
+};
+
+// Field access: object.field
+struct FieldExpr : Expr {
+    ExprPtr object;
+    Token name;
+
+    FieldExpr(ExprPtr obj, Token name)
+        : object(std::move(obj)), name(std::move(name)) {}
+    void accept(ExprVisitor& v) const override;
+};
+
 // Function expression: fn(params) { body }
 struct FnExpr : Expr {
     Token fn_token;           // FN keyword
@@ -149,13 +190,14 @@ struct BlockStmt : Stmt {
     void accept(StmtVisitor& v) const override;
 };
 
-// let name = initializer;
+// let name = initializer;  (is_mutable distinguishes 'let' from 'var')
 struct LetStmt : Stmt {
     Token name;
     ExprPtr initializer;
+    bool is_mutable;
 
-    LetStmt(Token name, ExprPtr init)
-        : name(std::move(name)), initializer(std::move(init)) {}
+    LetStmt(Token name, ExprPtr init, bool is_mutable = false)
+        : name(std::move(name)), initializer(std::move(init)), is_mutable(is_mutable) {}
     void accept(StmtVisitor& v) const override;
 };
 
@@ -237,6 +279,10 @@ struct ExprVisitor {
     virtual void visit_grouping_expr(const GroupingExpr&) = 0;
     virtual void visit_call_expr(const CallExpr&) = 0;
     virtual void visit_fn_expr(const FnExpr&) = 0;
+    virtual void visit_array_expr(const ArrayExpr&) = 0;
+    virtual void visit_index_expr(const IndexExpr&) = 0;
+    virtual void visit_record_expr(const RecordExpr&) = 0;
+    virtual void visit_field_expr(const FieldExpr&) = 0;
 };
 
 struct StmtVisitor {
@@ -264,6 +310,10 @@ inline void LogicalExpr::accept(ExprVisitor& v) const { v.visit_logical_expr(*th
 inline void GroupingExpr::accept(ExprVisitor& v) const { v.visit_grouping_expr(*this); }
 inline void CallExpr::accept(ExprVisitor& v) const { v.visit_call_expr(*this); }
 inline void FnExpr::accept(ExprVisitor& v) const { v.visit_fn_expr(*this); }
+inline void ArrayExpr::accept(ExprVisitor& v) const { v.visit_array_expr(*this); }
+inline void IndexExpr::accept(ExprVisitor& v) const { v.visit_index_expr(*this); }
+inline void RecordExpr::accept(ExprVisitor& v) const { v.visit_record_expr(*this); }
+inline void FieldExpr::accept(ExprVisitor& v) const { v.visit_field_expr(*this); }
 
 inline void FnDeclStmt::accept(StmtVisitor& v) const { v.visit_fn_decl_stmt(*this); }
 inline void ReturnStmt::accept(StmtVisitor& v) const { v.visit_return_stmt(*this); }

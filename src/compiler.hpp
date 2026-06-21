@@ -12,8 +12,9 @@ namespace lira {
 
 // Description of a single upvalue in a function.
 struct UpvalueDesc {
-    uint8_t index;  // index of the captured variable
-    bool isLocal;   // true: from enclosing function's locals; false: from enclosing function's upvalues
+    uint8_t index;          // index of the captured variable
+    bool isLocal;           // true: from enclosing function's locals; false: from enclosing function's upvalues
+    bool isMutable = false; // mutability of the original binding, carried through the capture chain
 };
 
 // A compiled function/block prototype.
@@ -36,8 +37,9 @@ public:
 private:
     struct Local {
         Token name;
-        int depth;       // scope depth
-        bool isCaptured; // whether this local is captured by any inner function
+        int depth;        // scope depth
+        bool isCaptured;  // whether this local is captured by any inner function
+        bool isMutable;   // 'var' binding (true) vs 'let' binding (false)
     };
 
     struct FunctionContext {
@@ -119,8 +121,8 @@ private:
     // Locals / upvalues
     int resolve_local(int funcIndex, const Token& name) const;
     int resolve_upvalue(int funcIndex, const Token& name);
-    int add_upvalue(FunctionContext& fn, uint8_t index, bool isLocal);
-    void add_local(const Token& name);
+    int add_upvalue(FunctionContext& fn, uint8_t index, bool isLocal, bool isMutable);
+    void add_local(const Token& name, bool isMutable);
 };
 
 } // namespace lira

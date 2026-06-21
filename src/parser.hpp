@@ -38,7 +38,7 @@ namespace lira {
 
         // Grammar: program → declaration* EOF
         StmtPtr declaration();
-        StmtPtr let_declaration();
+        StmtPtr let_declaration(bool is_mutable);
         StmtPtr fn_declaration();
         StmtPtr statement();
         StmtPtr expression_statement();

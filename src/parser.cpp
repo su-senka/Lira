@@ -75,6 +75,7 @@ void Parser::synchronize() {
         switch (peek().type) {
             case TokenType::FN:
             case TokenType::LET:
+            case TokenType::VAR:
             case TokenType::RETURN:
             case TokenType::IF:
             case TokenType::WHILE:
@@ -105,7 +106,8 @@ StmtPtr Parser::declaration() {
                 return std::make_unique<ExprStmt>(std::move(fnExpr));
             }
         }
-        if (match({TokenType::LET})) return let_declaration();
+        if (match({TokenType::LET})) return let_declaration(/*is_mutable*/false);
+        if (match({TokenType::VAR})) return let_declaration(/*is_mutable*/true);
         return statement();
     } catch (const ParseError&) {
         synchronize();
@@ -113,12 +115,14 @@ StmtPtr Parser::declaration() {
     }
 }
 
-StmtPtr Parser::let_declaration() {
-    Token name = consume(TokenType::IDENTIFIER, "Expected identifier after 'let'.");
+StmtPtr Parser::let_declaration(bool is_mutable) {
+    const char* what = is_mutable ? "Expected identifier after 'var'."
+                                  : "Expected identifier after 'let'.";
+    Token name = consume(TokenType::IDENTIFIER, what);
     consume(TokenType::EQUAL, "Expected '=' after variable name.");
     ExprPtr initializer = expression();
     consume(TokenType::SEMICOLON, "Expected ';' after variable declaration.");
-    return std::make_unique<LetStmt>(std::move(name), std::move(initializer));
+    return std::make_unique<LetStmt>(std::move(name), std::move(initializer), is_mutable);
 }
 
 StmtPtr Parser::fn_declaration() {
@@ -155,10 +159,11 @@ StmtPtr Parser::for_statement() {
     Token for_tok = previous();
     consume(TokenType::LEFT_PAREN, "Expected '(' after 'for'.");
 
-    // init: require a let declaration so the variable is scoped to the loop
-    if (!match({TokenType::LET}))
-        throw error(peek(), "Expected 'let' in 'for' initializer.");
-    StmtPtr init = let_declaration();
+    // init: require a 'var' declaration — the loop's update step mutates it,
+    // and the binding is scoped to the loop.
+    if (!match({TokenType::VAR}))
+        throw error(peek(), "Expected 'var' in 'for' initializer (the loop variable is reassigned).");
+    StmtPtr init = let_declaration(/*is_mutable*/true);
 
     ExprPtr condition = expression();
     consume(TokenType::SEMICOLON, "Expected ';' after 'for' condition.");

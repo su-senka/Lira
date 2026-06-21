@@ -39,6 +39,14 @@ namespace lira {
         LOAD_GLOBAL,    // operand: 1-byte constant index of the name string
         SET_GLOBAL,     // operand: 1-byte constant index of the name string
 
+        MAKE_ARRAY,     // operand: 1-byte element count; pops N values → pushes array
+        INDEX_GET,      // pops index + object → pushes object[index]
+        INDEX_SET,      // pops index + object; peeks value → sets object[index] = value
+
+        MAKE_RECORD,    // operand: 1-byte field count N; pops 2N (name,value pairs) → pushes record
+        FIELD_GET,      // operand: 1-byte name const idx; pops object → pushes field value
+        FIELD_SET,      // operand: 1-byte name const idx; pops object; peeks value → sets field
+
         RETURN
     };
 

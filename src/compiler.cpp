@@ -95,7 +95,7 @@ int Compiler::resolve_local(int funcIndex, const Token& name) const {
     return -1;
 }
 
-int Compiler::add_upvalue(FunctionContext& fn, uint8_t index, bool isLocal) {
+int Compiler::add_upvalue(FunctionContext& fn, uint8_t index, bool isLocal, bool isMutable) {
     // If already have this upvalue, reuse its index.
     for (int i = 0; i < static_cast<int>(fn.upvalues.size()); ++i) {
         const auto& uv = fn.upvalues[i];
@@ -104,7 +104,7 @@ int Compiler::add_upvalue(FunctionContext& fn, uint8_t index, bool isLocal) {
         }
     }
 
-    fn.upvalues.push_back(UpvalueDesc{index, isLocal});
+    fn.upvalues.push_back(UpvalueDesc{index, isLocal, isMutable});
     return static_cast<int>(fn.upvalues.size()) - 1;
 }
 
@@ -118,24 +118,26 @@ int Compiler::resolve_upvalue(int funcIndex, const Token& name) {
     int localIndex = resolve_local(enclosing, name);
     if (localIndex != -1) {
         functions_[enclosing].locals[localIndex].isCaptured = true;
+        bool mut = functions_[enclosing].locals[localIndex].isMutable;
         return add_upvalue(functions_[funcIndex],
                            static_cast<uint8_t>(localIndex),
-                           /*isLocal*/true);
+                           /*isLocal*/true, mut);
     }
 
     // Then, try to resolve as an upvalue in the enclosing function.
     int upIndex = resolve_upvalue(enclosing, name);
     if (upIndex != -1) {
+        bool mut = functions_[enclosing].upvalues[upIndex].isMutable;
         return add_upvalue(functions_[funcIndex],
                            static_cast<uint8_t>(upIndex),
-                           /*isLocal*/false);
+                           /*isLocal*/false, mut);
     }
 
     return -1; // not found
 }
 
-void Compiler::add_local(const Token& name) {
-    Local local{name, current_func().scopeDepth, false};
+void Compiler::add_local(const Token& name, bool isMutable) {
+    Local local{name, current_func().scopeDepth, false, isMutable};
     current_func().locals.push_back(std::move(local));
 }
 
@@ -171,8 +173,9 @@ void Compiler::compile_let(const LetStmt* stmt) {
     // Compile initializer: leaves value on stack.
     compile_expr(stmt->initializer.get());
 
-    // Allocate a local slot in the current function.
-    add_local(stmt->name);
+    // Allocate a local slot in the current function. 'let' bindings are
+    // immutable; 'var' bindings may be reassigned.
+    add_local(stmt->name, stmt->is_mutable);
     // The value stays on the stack at [base + slot].
 }
 
@@ -185,14 +188,15 @@ void Compiler::compile_expr_stmt(const ExprStmt* stmt) {
         // program's last evaluated value.  Record it as an anonymous local so
         // that the slot indices of subsequent 'let' declarations stay correct.
         Token anon{TokenType::NIL, "", 0, 0};
-        add_local(anon);
+        add_local(anon, /*isMutable*/false);
     }
 }
 
 void Compiler::compile_fn_decl(const FnDeclStmt* stmt) {
     // Declare the local BEFORE compiling the body so the body can capture
-    // this name as an upvalue, enabling direct recursion.
-    add_local(stmt->name);
+    // this name as an upvalue, enabling direct recursion. Function bindings
+    // are immutable — you cannot reassign a declared function's name.
+    add_local(stmt->name, /*isMutable*/false);
 
     int fnIndex = compile_function(stmt->params, stmt->body, stmt->name.line);
 
@@ -445,20 +449,29 @@ void Compiler::compile_binary(const BinaryExpr* expr) {
         if (auto var = dynamic_cast<const VariableExpr*>(expr->left.get())) {
             int slot = resolve_local(current_, var->name);
             if (slot >= 0) {
+                if (!current_func().locals[slot].isMutable)
+                    throw std::runtime_error(
+                        "Cannot reassign immutable binding '" +
+                        std::string(var->name.lexeme) + "'. Declare it with 'var' to allow reassignment.");
                 emit(OpCode::SET_LOCAL, expr->op.line);
                 emit_u8(static_cast<uint8_t>(slot), expr->op.line);
                 return;
             }
             int up = resolve_upvalue(current_, var->name);
             if (up >= 0) {
+                if (!current_func().upvalues[up].isMutable)
+                    throw std::runtime_error(
+                        "Cannot reassign immutable binding '" +
+                        std::string(var->name.lexeme) + "'. Declare it with 'var' to allow reassignment.");
                 emit(OpCode::SET_UPVALUE, expr->op.line);
                 emit_u8(static_cast<uint8_t>(up), expr->op.line);
                 return;
             }
-            int nameIdx = current_func().chunk.add_constant(Value{std::string(var->name.lexeme)});
-            emit(OpCode::SET_GLOBAL, expr->op.line);
-            emit_u8(static_cast<uint8_t>(nameIdx), expr->op.line);
-            return;
+            // No local/upvalue resolves: the only globals are immutable native
+            // bindings, so any assignment here is to an undefined or immutable name.
+            throw std::runtime_error(
+                "Cannot assign to '" + std::string(var->name.lexeme) +
+                "': undefined or immutable binding.");
         }
 
         if (auto idx = dynamic_cast<const IndexExpr*>(expr->left.get())) {
@@ -595,9 +608,10 @@ int Compiler::compile_function(const std::vector<Token>& params,
     ctx.scopeDepth = 0;
     ctx.enclosing = current_;
 
-    // Add parameters as locals in order.
+    // Add parameters as locals in order. Parameters are immutable bindings
+    // (consistent with 'let'); rebind with 'var' inside the body to mutate.
     for (const auto& param : params) {
-        ctx.locals.push_back(Local{param, 0, false});
+        ctx.locals.push_back(Local{param, 0, false, /*isMutable*/false});
     }
 
     // Append to functions_ and switch current_ temporarily.

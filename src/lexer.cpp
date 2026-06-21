@@ -118,6 +118,7 @@ Token Lexer::scan_string() {
 
 TokenType Lexer::identifier_type(std::string_view text) const {
     if (text == "let")    return TokenType::LET;
+    if (text == "var")    return TokenType::VAR;
     if (text == "fn")     return TokenType::FN;
     if (text == "return") return TokenType::RETURN;
     if (text == "if")     return TokenType::IF;
@@ -145,8 +146,12 @@ Token Lexer::scan_token() {
         case ')': return make_token(TokenType::RIGHT_PAREN);
         case '{': return make_token(TokenType::LEFT_BRACE);
         case '}': return make_token(TokenType::RIGHT_BRACE);
+        case '[': return make_token(TokenType::LEFT_BRACKET);
+        case ']': return make_token(TokenType::RIGHT_BRACKET);
         case ',': return make_token(TokenType::COMMA);
         case ';': return make_token(TokenType::SEMICOLON);
+        case ':': return make_token(TokenType::COLON);
+        case '.': return make_token(TokenType::DOT);
 
         case '+': return make_token(TokenType::PLUS);
         case '-': return make_token(TokenType::MINUS);
