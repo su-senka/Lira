@@ -51,8 +51,18 @@ private:
         int enclosing = -1; // index into functions_ of enclosing function, or -1 for top-level
     };
 
+    // Tracks the enclosing loop for break/continue.
+    struct LoopContext {
+        int loop_start;                  // bytecode position of the condition check
+        bool has_update;                 // true for 'for' loops
+        std::vector<int> break_jumps;    // forward-jump indices to patch at loop exit
+        std::vector<int> continue_jumps; // forward-jump indices to patch at update step
+    };
+
     std::vector<FunctionContext> functions_;
     int current_ = 0; // index into functions_
+
+    std::vector<LoopContext> loop_stack_;
 
     FunctionContext& current_func() { return functions_[current_]; }
     const FunctionContext& current_func() const { return functions_[current_]; }
@@ -82,6 +92,9 @@ private:
     void compile_block_stmt(const BlockStmt* stmt);
     void compile_if(const IfStmt* stmt);
     void compile_while(const WhileStmt* stmt);
+    void compile_for(const ForStmt* stmt);
+    void compile_break(const BreakStmt* stmt);
+    void compile_continue(const ContinueStmt* stmt);
     void compile_expr_stmt(const ExprStmt* stmt);
 
     // Expressions

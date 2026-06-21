@@ -22,20 +22,7 @@ static std::string read_file(const std::string& path) {
 }
 
 static void print_value(const Value& v) {
-    if (auto d = std::get_if<double>(&v)) {
-        double val = *d;
-        long long as_int = static_cast<long long>(val);
-        if (val == static_cast<double>(as_int))
-            std::cout << as_int;
-        else
-            std::cout << val;
-    } else if (auto b = std::get_if<bool>(&v)) {
-        std::cout << (*b ? "true" : "false");
-    } else if (auto s = std::get_if<std::string>(&v)) {
-        std::cout << *s;
-    } else {
-        std::cout << "nil";
-    }
+    std::cout << value_to_string(v);
 }
 
 static std::vector<Function> compile_source(const std::string& source) {

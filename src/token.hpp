@@ -33,6 +33,9 @@ enum class TokenType {
     IF,
     ELSE,
     WHILE,
+    FOR,
+    BREAK,
+    CONTINUE,
 
     // End
     EOF_TOKEN
@@ -82,7 +85,10 @@ inline std::string_view token_type_to_string(const TokenType type) {
         case TokenType::RETURN: return "RETURN";
         case TokenType::IF:     return "IF";
         case TokenType::ELSE:   return "ELSE";
-        case TokenType::WHILE:  return "WHILE";
+        case TokenType::WHILE:    return "WHILE";
+        case TokenType::FOR:      return "FOR";
+        case TokenType::BREAK:    return "BREAK";
+        case TokenType::CONTINUE: return "CONTINUE";
         case TokenType::EOF_TOKEN: return "EOF";
     }
     return "UNKNOWN";

@@ -36,6 +36,9 @@ namespace lira {
         JUMP_IF_FALSE,  // Peek top of stack; if falsy, jump forward; operand: 16-bit offset
         LOOP,           // Unconditional backward jump; operand: 16-bit offset
 
+        LOAD_GLOBAL,    // operand: 1-byte constant index of the name string
+        SET_GLOBAL,     // operand: 1-byte constant index of the name string
+
         RETURN
     };
 

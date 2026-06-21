@@ -154,6 +154,12 @@ void Compiler::compile_stmt(const Stmt* stmt) {
         compile_if(s);
     } else if (auto s = dynamic_cast<const WhileStmt*>(stmt)) {
         compile_while(s);
+    } else if (auto s = dynamic_cast<const ForStmt*>(stmt)) {
+        compile_for(s);
+    } else if (auto s = dynamic_cast<const BreakStmt*>(stmt)) {
+        compile_break(s);
+    } else if (auto s = dynamic_cast<const ContinueStmt*>(stmt)) {
+        compile_continue(s);
     } else if (auto s = dynamic_cast<const ExprStmt*>(stmt)) {
         compile_expr_stmt(s);
     } else {
@@ -172,13 +178,14 @@ void Compiler::compile_let(const LetStmt* stmt) {
 
 void Compiler::compile_expr_stmt(const ExprStmt* stmt) {
     compile_expr(stmt->expression.get());
-    // At the top-level scope of the main script (scopeDepth == 0 and not inside
-    // any function), expression results are left on the stack so that the VM can
-    // return the program's last evaluated value.  Everywhere else (inside blocks,
-    // loop bodies, function bodies) the result must be discarded so it doesn't
-    // corrupt the stack across iterations or calls.
     if (current_func().scopeDepth > 0) {
         emit(OpCode::POP, 0);
+    } else {
+        // At depth 0 the result stays on the stack so the VM can return the
+        // program's last evaluated value.  Record it as an anonymous local so
+        // that the slot indices of subsequent 'let' declarations stay correct.
+        Token anon{TokenType::NIL, "", 0, 0};
+        add_local(anon);
     }
 }
 
@@ -252,16 +259,82 @@ void Compiler::compile_while(const WhileStmt* stmt) {
 
     int loop_start = static_cast<int>(current_func().chunk.code.size());
 
-    compile_expr(stmt->condition.get());         // push condition
+    compile_expr(stmt->condition.get());
     int exit_jump = emit_jump(OpCode::JUMP_IF_FALSE, line);
-    emit(OpCode::POP, line);                     // pop truthy condition
+    emit(OpCode::POP, line);
 
+    loop_stack_.push_back({loop_start, /*has_update*/false, {}, {}});
     compile_stmt(stmt->body.get());
+    LoopContext ctx = loop_stack_.back();
+    loop_stack_.pop_back();
 
-    emit_loop(loop_start, line);                 // jump back to condition
+    emit_loop(loop_start, line);
 
     patch_jump(exit_jump);
-    emit(OpCode::POP, line);                     // pop falsy condition
+    emit(OpCode::POP, line);
+
+    for (int idx : ctx.break_jumps) patch_jump(idx);
+}
+
+void Compiler::compile_for(const ForStmt* stmt) {
+    int line = stmt->for_token.line;
+
+    // Open a scope for the init variable.
+    current_func().scopeDepth++;
+    compile_stmt(stmt->init.get());
+
+    int loop_start = static_cast<int>(current_func().chunk.code.size());
+
+    compile_expr(stmt->condition.get());
+    int exit_jump = emit_jump(OpCode::JUMP_IF_FALSE, line);
+    emit(OpCode::POP, line);
+
+    loop_stack_.push_back({loop_start, /*has_update*/true, {}, {}});
+    compile_stmt(stmt->body.get());
+    LoopContext ctx = loop_stack_.back();
+    loop_stack_.pop_back();
+
+    // Patch continue jumps to the update step.
+    for (int idx : ctx.continue_jumps) patch_jump(idx);
+
+    compile_expr(stmt->update.get());
+    emit(OpCode::POP, line);  // discard update result
+
+    emit_loop(loop_start, line);
+
+    patch_jump(exit_jump);
+    emit(OpCode::POP, line);
+
+    for (int idx : ctx.break_jumps) patch_jump(idx);
+
+    // Close scope: pop the init local.
+    while (!current_func().locals.empty() &&
+           current_func().locals.back().depth >= current_func().scopeDepth) {
+        current_func().locals.pop_back();
+        emit(OpCode::POP, line);
+    }
+    current_func().scopeDepth--;
+}
+
+void Compiler::compile_break(const BreakStmt* stmt) {
+    if (loop_stack_.empty())
+        throw std::runtime_error("'break' outside of loop.");
+    int idx = emit_jump(OpCode::JUMP, stmt->keyword.line);
+    loop_stack_.back().break_jumps.push_back(idx);
+}
+
+void Compiler::compile_continue(const ContinueStmt* stmt) {
+    if (loop_stack_.empty())
+        throw std::runtime_error("'continue' outside of loop.");
+    LoopContext& ctx = loop_stack_.back();
+    if (ctx.has_update) {
+        // Jump forward to the update step (patched by compile_for).
+        int idx = emit_jump(OpCode::JUMP, stmt->keyword.line);
+        ctx.continue_jumps.push_back(idx);
+    } else {
+        // Jump backward to the condition (while loop).
+        emit_loop(ctx.loop_start, stmt->keyword.line);
+    }
 }
 
 // ===== Expression compilation =====
@@ -336,8 +409,10 @@ void Compiler::compile_variable(const VariableExpr* expr) {
         return;
     }
 
-    // Future: resolve globals; for now, treat as error.
-    throw std::runtime_error("Unresolved variable: " + expr->name.lexeme);
+    // Fall through to global lookup at runtime.
+    int nameIdx = current_func().chunk.add_constant(Value{std::string(expr->name.lexeme)});
+    emit(OpCode::LOAD_GLOBAL, /*line*/0);
+    emit_u8(static_cast<uint8_t>(nameIdx), /*line*/0);
 }
 
 void Compiler::compile_unary(const UnaryExpr* expr) {
@@ -375,7 +450,9 @@ void Compiler::compile_binary(const BinaryExpr* expr) {
             emit_u8(static_cast<uint8_t>(up), expr->op.line);
             return;
         }
-        throw std::runtime_error("Unresolved variable in assignment: " + var->name.lexeme);
+        int nameIdx = current_func().chunk.add_constant(Value{std::string(var->name.lexeme)});
+        emit(OpCode::SET_GLOBAL, expr->op.line);
+        emit_u8(static_cast<uint8_t>(nameIdx), expr->op.line);
     }
 
     compile_expr(expr->left.get());

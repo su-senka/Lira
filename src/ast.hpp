@@ -187,6 +187,34 @@ struct WhileStmt : Stmt {
     void accept(StmtVisitor& v) const override;
 };
 
+// for (init; condition; update) body
+struct ForStmt : Stmt {
+    Token for_token;
+    StmtPtr init;       // always a LetStmt (scoped to the loop)
+    ExprPtr condition;
+    ExprPtr update;
+    StmtPtr body;
+
+    ForStmt(Token ft, StmtPtr init, ExprPtr cond, ExprPtr upd, StmtPtr body)
+        : for_token(std::move(ft)), init(std::move(init)),
+          condition(std::move(cond)), update(std::move(upd)), body(std::move(body)) {}
+    void accept(StmtVisitor& v) const override;
+};
+
+// break;
+struct BreakStmt : Stmt {
+    Token keyword;
+    explicit BreakStmt(Token kw) : keyword(std::move(kw)) {}
+    void accept(StmtVisitor& v) const override;
+};
+
+// continue;
+struct ContinueStmt : Stmt {
+    Token keyword;
+    explicit ContinueStmt(Token kw) : keyword(std::move(kw)) {}
+    void accept(StmtVisitor& v) const override;
+};
+
 // expression;
 struct ExprStmt : Stmt {
     ExprPtr expression;
@@ -220,6 +248,9 @@ struct StmtVisitor {
     virtual void visit_let_stmt(const LetStmt&) = 0;
     virtual void visit_if_stmt(const IfStmt&) = 0;
     virtual void visit_while_stmt(const WhileStmt&) = 0;
+    virtual void visit_for_stmt(const ForStmt&) = 0;
+    virtual void visit_break_stmt(const BreakStmt&) = 0;
+    virtual void visit_continue_stmt(const ContinueStmt&) = 0;
     virtual void visit_expr_stmt(const ExprStmt&) = 0;
 };
 
@@ -240,6 +271,9 @@ inline void BlockStmt::accept(StmtVisitor& v) const { v.visit_block_stmt(*this);
 inline void LetStmt::accept(StmtVisitor& v) const { v.visit_let_stmt(*this); }
 inline void IfStmt::accept(StmtVisitor& v) const { v.visit_if_stmt(*this); }
 inline void WhileStmt::accept(StmtVisitor& v) const { v.visit_while_stmt(*this); }
+inline void ForStmt::accept(StmtVisitor& v) const { v.visit_for_stmt(*this); }
+inline void BreakStmt::accept(StmtVisitor& v) const { v.visit_break_stmt(*this); }
+inline void ContinueStmt::accept(StmtVisitor& v) const { v.visit_continue_stmt(*this); }
 inline void ExprStmt::accept(StmtVisitor& v) const { v.visit_expr_stmt(*this); }
 
 } // namespace lira

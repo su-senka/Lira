@@ -5,8 +5,61 @@
 
 namespace lira {
 
+void VM::define_native(const std::string& name,
+                       std::function<Value(std::span<Value>)> fn) {
+    auto nc = std::make_shared<NativeCallable>();
+    nc->name = name;
+    nc->body = std::move(fn);
+    globals_[name] = NativeFn{nc};
+}
+
 VM::VM(std::vector<Function> functions)
-    : functions_(std::move(functions)) {}
+    : functions_(std::move(functions)) {
+
+    define_native("print", [](std::span<Value> args) -> Value {
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (i > 0) std::cout << ' ';
+            std::cout << value_to_string(args[i]);
+        }
+        std::cout << '\n';
+        return std::monostate{};
+    });
+
+    define_native("type_of", [](std::span<Value> args) -> Value {
+        if (args.size() != 1)
+            throw std::runtime_error("type_of expects 1 argument.");
+        return std::visit([](const auto& v) -> Value {
+            using T = std::decay_t<decltype(v)>;
+            if constexpr (std::is_same_v<T, double>)                           return std::string("number");
+            else if constexpr (std::is_same_v<T, bool>)                        return std::string("bool");
+            else if constexpr (std::is_same_v<T, std::string>)                 return std::string("string");
+            else if constexpr (std::is_same_v<T, std::shared_ptr<FunctionObject>>) return std::string("function");
+            else if constexpr (std::is_same_v<T, NativeFn>)                    return std::string("function");
+            else                                                                return std::string("nil");
+        }, args[0]);
+    });
+
+    define_native("to_string", [](std::span<Value> args) -> Value {
+        if (args.size() != 1)
+            throw std::runtime_error("to_string expects 1 argument.");
+        return value_to_string(args[0]);
+    });
+
+    define_native("assert", [](std::span<Value> args) -> Value {
+        if (args.empty())
+            throw std::runtime_error("assert expects at least 1 argument.");
+        bool falsy = std::holds_alternative<std::monostate>(args[0]) ||
+                     (std::holds_alternative<bool>(args[0]) && !std::get<bool>(args[0]));
+        if (falsy) {
+            std::string msg = "Assertion failed.";
+            if (args.size() >= 2) {
+                if (auto s = std::get_if<std::string>(&args[1])) msg = *s;
+            }
+            throw std::runtime_error(msg);
+        }
+        return std::monostate{};
+    });
+}
 
 void VM::push(Value v) {
     stack_.push_back(std::move(v));
@@ -226,6 +279,8 @@ bool VM::step() {
                     return false;
                 else if constexpr (std::is_same_v<A, std::shared_ptr<FunctionObject>>)
                     return false;
+                else if constexpr (std::is_same_v<A, NativeFn>)
+                    return false;
                 else
                     return a == b;
             }, lb, rb);
@@ -324,27 +379,65 @@ bool VM::step() {
             break;
         }
 
+        case OpCode::LOAD_GLOBAL: {
+            if (frame.ip >= chunk.code.size())
+                throw std::runtime_error("LOAD_GLOBAL missing operand.");
+            uint8_t nameIdx = chunk.code[frame.ip++];
+            if (nameIdx >= chunk.constants.size())
+                throw std::runtime_error("LOAD_GLOBAL constant index out of range.");
+            const auto* name = std::get_if<std::string>(&chunk.constants[nameIdx]);
+            if (!name)
+                throw std::runtime_error("LOAD_GLOBAL: constant is not a string.");
+            auto it = globals_.find(*name);
+            if (it == globals_.end())
+                throw std::runtime_error("Undefined variable '" + *name + "'.");
+            push(it->second);
+            break;
+        }
+
+        case OpCode::SET_GLOBAL: {
+            if (frame.ip >= chunk.code.size())
+                throw std::runtime_error("SET_GLOBAL missing operand.");
+            uint8_t nameIdx = chunk.code[frame.ip++];
+            if (nameIdx >= chunk.constants.size())
+                throw std::runtime_error("SET_GLOBAL constant index out of range.");
+            const auto* name = std::get_if<std::string>(&chunk.constants[nameIdx]);
+            if (!name)
+                throw std::runtime_error("SET_GLOBAL: constant is not a string.");
+            auto it = globals_.find(*name);
+            if (it == globals_.end())
+                throw std::runtime_error("Undefined variable '" + *name + "'.");
+            it->second = peek(0);  // assignment is an expression; leave value on stack
+            break;
+        }
+
         case OpCode::CALL: {
-            if (frame.ip >= chunk.code.size()) {
+            if (frame.ip >= chunk.code.size())
                 throw std::runtime_error("CALL missing operand.");
-            }
             uint8_t argCount = chunk.code[frame.ip++];
 
             std::size_t top = stack_.size();
-
-            if (top < static_cast<std::size_t>(argCount) + 1) {
+            if (top < static_cast<std::size_t>(argCount) + 1)
                 throw std::runtime_error("Stack underflow in CALL.");
-            }
             std::size_t calleeIndex = top - argCount - 1;
-
             Value& calleeVal = stack_[calleeIndex];
 
-            auto ptr = std::get_if<std::shared_ptr<FunctionObject>>(&calleeVal);
-            if (!ptr || !(*ptr)) {
+            if (auto ptr = std::get_if<std::shared_ptr<FunctionObject>>(&calleeVal)) {
+                if (!ptr || !(*ptr))
+                    throw std::runtime_error("Attempted to CALL null function.");
+                call_function(*ptr, argCount);
+            } else if (auto nfn = std::get_if<NativeFn>(&calleeVal)) {
+                if (!nfn || !(*nfn))
+                    throw std::runtime_error("Null native function.");
+                // Args sit just above the callee on the stack; pass as a span.
+                // The native function must not trigger stack reallocation.
+                std::span<Value> args(stack_.data() + calleeIndex + 1, argCount);
+                Value result = (*nfn)->body(args);
+                while (stack_.size() > calleeIndex) stack_.pop_back();
+                push(std::move(result));
+            } else {
                 throw std::runtime_error("Attempted to CALL non-function.");
             }
-
-            call_function(*ptr, argCount);
             break;
         }
 

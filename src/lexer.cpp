@@ -86,6 +86,11 @@ void Lexer::skip_whitespace_and_comments() {
 
 Token Lexer::scan_number() {
     while (std::isdigit(peek())) advance();
+    // Consume fractional part if present.
+    if (peek() == '.' && std::isdigit(peek_next())) {
+        advance(); // consume '.'
+        while (std::isdigit(peek())) advance();
+    }
     return make_token(TokenType::NUMBER);
 }
 
@@ -120,7 +125,10 @@ TokenType Lexer::identifier_type(std::string_view text) const {
     if (text == "while")  return TokenType::WHILE;
     if (text == "true")   return TokenType::TRUE_;
     if (text == "false")  return TokenType::FALSE_;
-    if (text == "nil")    return TokenType::NIL;
+    if (text == "nil")      return TokenType::NIL;
+    if (text == "for")      return TokenType::FOR;
+    if (text == "break")    return TokenType::BREAK;
+    if (text == "continue") return TokenType::CONTINUE;
     return TokenType::IDENTIFIER;
 }
 

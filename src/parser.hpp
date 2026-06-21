@@ -46,6 +46,9 @@ namespace lira {
         StmtPtr block_statement();
         StmtPtr if_statement();
         StmtPtr while_statement();
+        StmtPtr for_statement();
+        StmtPtr break_statement();
+        StmtPtr continue_statement();
 
         // Expressions
         ExprPtr expression();       // → assignment

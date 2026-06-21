@@ -3,6 +3,8 @@
 #include <vector>
 #include <memory>
 #include <stdexcept>
+#include <unordered_map>
+#include <functional>
 #include "value.hpp"
 #include "compiler.hpp"
 
@@ -28,6 +30,10 @@ namespace lira {
         std::vector<Value> stack_;
         std::vector<CallFrame> frames_;
         std::vector<std::shared_ptr<Upvalue>> openUpvalues_;
+        std::unordered_map<std::string, Value> globals_;
+
+        void define_native(const std::string& name,
+                           std::function<Value(std::span<Value>)> fn);
 
         // Stack helpers
         void push(Value v);

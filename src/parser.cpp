@@ -78,6 +78,9 @@ void Parser::synchronize() {
             case TokenType::RETURN:
             case TokenType::IF:
             case TokenType::WHILE:
+            case TokenType::FOR:
+            case TokenType::BREAK:
+            case TokenType::CONTINUE:
                 return;
             default:
                 break;
@@ -140,9 +143,46 @@ StmtPtr Parser::fn_declaration() {
 StmtPtr Parser::statement() {
     if (match({TokenType::IF}))         return if_statement();
     if (match({TokenType::WHILE}))      return while_statement();
+    if (match({TokenType::FOR}))        return for_statement();
+    if (match({TokenType::BREAK}))      return break_statement();
+    if (match({TokenType::CONTINUE}))   return continue_statement();
     if (match({TokenType::RETURN}))     return return_statement();
     if (match({TokenType::LEFT_BRACE})) return block_statement();
     return expression_statement();
+}
+
+StmtPtr Parser::for_statement() {
+    Token for_tok = previous();
+    consume(TokenType::LEFT_PAREN, "Expected '(' after 'for'.");
+
+    // init: require a let declaration so the variable is scoped to the loop
+    if (!match({TokenType::LET}))
+        throw error(peek(), "Expected 'let' in 'for' initializer.");
+    StmtPtr init = let_declaration();
+
+    ExprPtr condition = expression();
+    consume(TokenType::SEMICOLON, "Expected ';' after 'for' condition.");
+
+    ExprPtr update = expression();
+    consume(TokenType::RIGHT_PAREN, "Expected ')' after 'for' clauses.");
+
+    StmtPtr body = statement();
+
+    return std::make_unique<ForStmt>(std::move(for_tok), std::move(init),
+                                     std::move(condition), std::move(update),
+                                     std::move(body));
+}
+
+StmtPtr Parser::break_statement() {
+    Token kw = previous();
+    consume(TokenType::SEMICOLON, "Expected ';' after 'break'.");
+    return std::make_unique<BreakStmt>(std::move(kw));
+}
+
+StmtPtr Parser::continue_statement() {
+    Token kw = previous();
+    consume(TokenType::SEMICOLON, "Expected ';' after 'continue'.");
+    return std::make_unique<ContinueStmt>(std::move(kw));
 }
 
 StmtPtr Parser::if_statement() {
