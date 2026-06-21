@@ -1,6 +1,7 @@
 #include "vm.hpp"
 #include <iostream>
 #include <cassert>
+#include <cmath>
 
 namespace lira {
 
@@ -156,10 +157,27 @@ bool VM::step() {
             break;
         }
 
-        case OpCode::ADD:
+        case OpCode::ADD: {
+            Value rb = pop();
+            Value lb = pop();
+            Value result = std::visit([](const auto& a, const auto& b) -> Value {
+                using A = std::decay_t<decltype(a)>;
+                using B = std::decay_t<decltype(b)>;
+                if constexpr (std::is_same_v<A, double> && std::is_same_v<B, double>)
+                    return a + b;
+                else if constexpr (std::is_same_v<A, std::string> && std::is_same_v<B, std::string>)
+                    return a + b;
+                else
+                    throw std::runtime_error("Operands to '+' must be two numbers or two strings.");
+            }, lb, rb);
+            push(std::move(result));
+            break;
+        }
+
         case OpCode::SUB:
         case OpCode::MUL:
-        case OpCode::DIV: {
+        case OpCode::DIV:
+        case OpCode::MOD: {
             Value rb = pop();
             Value lb = pop();
             if (!std::holds_alternative<double>(lb) ||
@@ -170,10 +188,10 @@ bool VM::step() {
             double a = std::get<double>(lb);
             double result = 0.0;
             switch (op) {
-                case OpCode::ADD: result = a + b; break;
                 case OpCode::SUB: result = a - b; break;
                 case OpCode::MUL: result = a * b; break;
                 case OpCode::DIV: result = a / b; break;
+                case OpCode::MOD: result = std::fmod(a, b); break;
                 default: break;
             }
             push(result);
@@ -196,33 +214,45 @@ bool VM::step() {
         }
 
         case OpCode::EQUAL:
-        case OpCode::NOT_EQUAL:
+        case OpCode::NOT_EQUAL: {
+            Value rb = pop();
+            Value lb = pop();
+            // Values of different types are never equal. Functions are never equal.
+            // nil == nil is true. All other same-type comparisons use value equality.
+            bool equal = std::visit([](const auto& a, const auto& b) -> bool {
+                using A = std::decay_t<decltype(a)>;
+                using B = std::decay_t<decltype(b)>;
+                if constexpr (!std::is_same_v<A, B>)
+                    return false;
+                else if constexpr (std::is_same_v<A, std::shared_ptr<FunctionObject>>)
+                    return false;
+                else
+                    return a == b;
+            }, lb, rb);
+            push(op == OpCode::EQUAL ? equal : !equal);
+            break;
+        }
+
         case OpCode::GREATER:
         case OpCode::GREATER_EQUAL:
         case OpCode::LESS:
         case OpCode::LESS_EQUAL: {
             Value rb = pop();
             Value lb = pop();
-
             if (!std::holds_alternative<double>(lb) ||
                 !std::holds_alternative<double>(rb)) {
-                throw std::runtime_error("Comparison on non-number.");
+                throw std::runtime_error("Order comparison requires numbers.");
             }
-
             double b = std::get<double>(rb);
             double a = std::get<double>(lb);
             bool result = false;
-
             switch (op) {
-                case OpCode::EQUAL:          result = (a == b); break;
-                case OpCode::NOT_EQUAL:      result = (a != b); break;
                 case OpCode::GREATER:        result = (a > b);  break;
                 case OpCode::GREATER_EQUAL:  result = (a >= b); break;
                 case OpCode::LESS:           result = (a < b);  break;
                 case OpCode::LESS_EQUAL:     result = (a <= b); break;
                 default: break;
             }
-
             push(result);
             break;
         }

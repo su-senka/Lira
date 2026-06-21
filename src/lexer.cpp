@@ -120,6 +120,7 @@ TokenType Lexer::identifier_type(std::string_view text) const {
     if (text == "while")  return TokenType::WHILE;
     if (text == "true")   return TokenType::TRUE_;
     if (text == "false")  return TokenType::FALSE_;
+    if (text == "nil")    return TokenType::NIL;
     return TokenType::IDENTIFIER;
 }
 
@@ -143,6 +144,7 @@ Token Lexer::scan_token() {
         case '-': return make_token(TokenType::MINUS);
         case '*': return make_token(TokenType::STAR);
         case '/': return make_token(TokenType::SLASH);
+        case '%': return make_token(TokenType::PERCENT);
 
         case '!':
             return match('=') ? make_token(TokenType::BANG_EQUAL)

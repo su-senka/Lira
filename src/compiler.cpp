@@ -308,8 +308,11 @@ void Compiler::compile_literal(const LiteralExpr* expr) {
         case TokenType::FALSE_:
             v = false;
             break;
+        case TokenType::NIL:
+            v = std::monostate{};
+            break;
         default:
-            v = std::monostate{}; // nil
+            v = std::monostate{};
             break;
     }
 
@@ -383,6 +386,7 @@ void Compiler::compile_binary(const BinaryExpr* expr) {
         case TokenType::MINUS:         emit(OpCode::SUB, /*line*/0); break;
         case TokenType::STAR:          emit(OpCode::MUL, /*line*/0); break;
         case TokenType::SLASH:         emit(OpCode::DIV, /*line*/0); break;
+        case TokenType::PERCENT:       emit(OpCode::MOD, /*line*/0); break;
         case TokenType::EQUAL_EQUAL:   emit(OpCode::EQUAL, /*line*/0); break;
         case TokenType::BANG_EQUAL:    emit(OpCode::NOT_EQUAL, /*line*/0); break;
         case TokenType::GREATER:       emit(OpCode::GREATER, /*line*/0); break;

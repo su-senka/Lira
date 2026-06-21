@@ -297,7 +297,7 @@ ExprPtr Parser::term() {
 ExprPtr Parser::factor() {
     ExprPtr expr = unary();
 
-    while (match({TokenType::STAR, TokenType::SLASH})) {
+    while (match({TokenType::STAR, TokenType::SLASH, TokenType::PERCENT})) {
         Token op = previous();
         ExprPtr right = unary();
         expr = std::make_unique<BinaryExpr>(std::move(expr), std::move(op), std::move(right));
@@ -348,7 +348,7 @@ std::vector<ExprPtr> Parser::argument_list() {
 
 ExprPtr Parser::primary() {
     if (match({TokenType::NUMBER, TokenType::STRING,
-               TokenType::TRUE_, TokenType::FALSE_})) {
+               TokenType::TRUE_, TokenType::FALSE_, TokenType::NIL})) {
         return std::make_unique<LiteralExpr>(previous());
     }
 

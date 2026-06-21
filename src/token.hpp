@@ -11,7 +11,7 @@ enum class TokenType {
     COMMA, SEMICOLON,
 
     // Operators
-    PLUS, MINUS, STAR, SLASH,
+    PLUS, MINUS, STAR, SLASH, PERCENT,
     BANG, EQUAL,
     BANG_EQUAL, EQUAL_EQUAL,
     GREATER, GREATER_EQUAL,
@@ -24,6 +24,7 @@ enum class TokenType {
     STRING,
     TRUE_,
     FALSE_,
+    NIL,
 
     // Keywords
     LET,
@@ -59,6 +60,7 @@ inline std::string_view token_type_to_string(const TokenType type) {
         case TokenType::MINUS: return "MINUS";
         case TokenType::STAR: return "STAR";
         case TokenType::SLASH: return "SLASH";
+        case TokenType::PERCENT: return "PERCENT";
         case TokenType::BANG: return "BANG";
         case TokenType::EQUAL: return "EQUAL";
         case TokenType::BANG_EQUAL: return "BANG_EQUAL";
@@ -74,6 +76,7 @@ inline std::string_view token_type_to_string(const TokenType type) {
         case TokenType::STRING: return "STRING";
         case TokenType::TRUE_: return "TRUE";
         case TokenType::FALSE_: return "FALSE";
+        case TokenType::NIL: return "NIL";
         case TokenType::LET: return "LET";
         case TokenType::FN: return "FN";
         case TokenType::RETURN: return "RETURN";

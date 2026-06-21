@@ -11,6 +11,7 @@ namespace lira {
         SUB,
         MUL,
         DIV,
+        MOD,
         NEGATE,
         NOT,
 
