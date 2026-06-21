@@ -59,6 +59,7 @@ const Token& Parser::consume(TokenType type, const char* message) {
 }
 
 Parser::ParseError Parser::error(const Token& token, const char* message) {
+    had_error_ = true;
     // TODO: hook up to a proper error reporter
     std::cerr << "[line " << token.line << "] Error at '"
               << token.lexeme << "': " << message << "\n";

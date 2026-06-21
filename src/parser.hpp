@@ -15,9 +15,12 @@ namespace lira {
         // Parse an entire program: stmt* EOF
         std::vector<StmtPtr> parse();
 
+        bool had_error() const { return had_error_; }
+
     private:
         const std::vector<Token>& tokens;
         size_t current = 0;
+        bool had_error_ = false;
 
         // Core helpers
         const Token& peek() const;
