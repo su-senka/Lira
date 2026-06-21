@@ -40,9 +40,7 @@ static int cmd_run(const std::string& path) {
     try {
         std::string source = read_file(path);
         VM vm(compile_source(source));
-        Value result = vm.run();
-        print_value(result);
-        std::cout << '\n';
+        vm.run();
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << '\n';

@@ -30,12 +30,14 @@ VM::VM(std::vector<Function> functions)
             throw std::runtime_error("type_of expects 1 argument.");
         return std::visit([](const auto& v) -> Value {
             using T = std::decay_t<decltype(v)>;
-            if constexpr (std::is_same_v<T, double>)                           return std::string("number");
-            else if constexpr (std::is_same_v<T, bool>)                        return std::string("bool");
-            else if constexpr (std::is_same_v<T, std::string>)                 return std::string("string");
+            if constexpr (std::is_same_v<T, double>)                               return std::string("number");
+            else if constexpr (std::is_same_v<T, bool>)                            return std::string("bool");
+            else if constexpr (std::is_same_v<T, std::string>)                     return std::string("string");
             else if constexpr (std::is_same_v<T, std::shared_ptr<FunctionObject>>) return std::string("function");
-            else if constexpr (std::is_same_v<T, NativeFn>)                    return std::string("function");
-            else                                                                return std::string("nil");
+            else if constexpr (std::is_same_v<T, NativeFn>)                        return std::string("function");
+            else if constexpr (std::is_same_v<T, ArrayPtr>)                        return std::string("array");
+            else if constexpr (std::is_same_v<T, RecordPtr>)                       return std::string("record");
+            else                                                                    return std::string("nil");
         }, args[0]);
     });
 
@@ -58,6 +60,41 @@ VM::VM(std::vector<Function> functions)
             throw std::runtime_error(msg);
         }
         return std::monostate{};
+    });
+
+    define_native("len", [](std::span<Value> args) -> Value {
+        if (args.size() != 1)
+            throw std::runtime_error("len expects 1 argument.");
+        if (auto arr = std::get_if<ArrayPtr>(&args[0]))
+            return static_cast<double>((*arr)->data.size());
+        if (auto rec = std::get_if<RecordPtr>(&args[0]))
+            return static_cast<double>((*rec)->data.size());
+        if (auto s = std::get_if<std::string>(&args[0]))
+            return static_cast<double>(s->size());
+        throw std::runtime_error("len expects an array, record, or string.");
+    });
+
+    define_native("push", [](std::span<Value> args) -> Value {
+        if (args.size() != 2)
+            throw std::runtime_error("push expects 2 arguments.");
+        auto arr = std::get_if<ArrayPtr>(&args[0]);
+        if (!arr || !*arr)
+            throw std::runtime_error("push: first argument must be an array.");
+        (*arr)->data.push_back(args[1]);
+        return args[0];
+    });
+
+    define_native("pop", [](std::span<Value> args) -> Value {
+        if (args.size() != 1)
+            throw std::runtime_error("pop expects 1 argument.");
+        auto arr = std::get_if<ArrayPtr>(&args[0]);
+        if (!arr || !*arr)
+            throw std::runtime_error("pop: argument must be an array.");
+        if ((*arr)->data.empty())
+            throw std::runtime_error("pop: array is empty.");
+        Value v = (*arr)->data.back();
+        (*arr)->data.pop_back();
+        return v;
     });
 }
 
@@ -281,6 +318,10 @@ bool VM::step() {
                     return false;
                 else if constexpr (std::is_same_v<A, NativeFn>)
                     return false;
+                else if constexpr (std::is_same_v<A, ArrayPtr>)
+                    return a.get() == b.get();  // identity equality
+                else if constexpr (std::is_same_v<A, RecordPtr>)
+                    return a.get() == b.get();  // identity equality
                 else
                     return a == b;
             }, lb, rb);
@@ -508,6 +549,127 @@ bool VM::step() {
             }
 
             push(closure);
+            break;
+        }
+
+        case OpCode::MAKE_ARRAY: {
+            if (frame.ip >= chunk.code.size())
+                throw std::runtime_error("MAKE_ARRAY missing operand.");
+            uint8_t n = chunk.code[frame.ip++];
+            auto arr = std::make_shared<ObjArray>();
+            arr->data.resize(n);
+            for (int i = n - 1; i >= 0; --i) {
+                arr->data[i] = pop();
+            }
+            push(ArrayPtr{arr});
+            break;
+        }
+
+        case OpCode::INDEX_GET: {
+            Value idx = pop();
+            Value obj = pop();
+            if (auto arr = std::get_if<ArrayPtr>(&obj)) {
+                if (!*arr) throw std::runtime_error("Index into null array.");
+                auto* num = std::get_if<double>(&idx);
+                if (!num) throw std::runtime_error("Array index must be a number.");
+                int i = static_cast<int>(*num);
+                if (i < 0 || i >= static_cast<int>((*arr)->data.size()))
+                    throw std::runtime_error("Array index out of bounds.");
+                push((*arr)->data[i]);
+            } else if (auto rec = std::get_if<RecordPtr>(&obj)) {
+                if (!*rec) throw std::runtime_error("Index into null record.");
+                auto* key = std::get_if<std::string>(&idx);
+                if (!key) throw std::runtime_error("Record index must be a string.");
+                auto it = (*rec)->data.find(*key);
+                push(it == (*rec)->data.end() ? Value{std::monostate{}} : it->second);
+            } else {
+                throw std::runtime_error("Index target must be an array or record.");
+            }
+            break;
+        }
+
+        case OpCode::INDEX_SET: {
+            // Stack: [..., value, object, index]
+            Value idx = pop();
+            Value obj = pop();
+            Value& val = peek(0);  // value stays on stack as assignment result
+            if (auto arr = std::get_if<ArrayPtr>(&obj)) {
+                if (!*arr) throw std::runtime_error("Index set on null array.");
+                auto* num = std::get_if<double>(&idx);
+                if (!num) throw std::runtime_error("Array index must be a number.");
+                int i = static_cast<int>(*num);
+                if (i < 0 || i >= static_cast<int>((*arr)->data.size()))
+                    throw std::runtime_error("Array index out of bounds.");
+                (*arr)->data[i] = val;
+            } else if (auto rec = std::get_if<RecordPtr>(&obj)) {
+                if (!*rec) throw std::runtime_error("Index set on null record.");
+                auto* key = std::get_if<std::string>(&idx);
+                if (!key) throw std::runtime_error("Record index must be a string.");
+                (*rec)->data[*key] = val;
+            } else {
+                throw std::runtime_error("Index set target must be an array or record.");
+            }
+            break;
+        }
+
+        case OpCode::MAKE_RECORD: {
+            if (frame.ip >= chunk.code.size())
+                throw std::runtime_error("MAKE_RECORD missing operand.");
+            uint8_t n = chunk.code[frame.ip++];
+            auto rec = std::make_shared<ObjRecord>();
+            // Stack (bottom→top): k0,v0, k1,v1, ..., k(n-1),v(n-1)
+            // Pop in reverse order.
+            std::vector<std::pair<std::string, Value>> pairs(n);
+            for (int i = n - 1; i >= 0; --i) {
+                pairs[i].second = pop();
+                Value k = pop();
+                auto* ks = std::get_if<std::string>(&k);
+                if (!ks) throw std::runtime_error("Record key must be a string.");
+                pairs[i].first = std::move(*ks);
+            }
+            for (auto& [k, v] : pairs) {
+                rec->data[std::move(k)] = std::move(v);
+            }
+            push(RecordPtr{rec});
+            break;
+        }
+
+        case OpCode::FIELD_GET: {
+            if (frame.ip >= chunk.code.size())
+                throw std::runtime_error("FIELD_GET missing operand.");
+            uint8_t nameIdx = chunk.code[frame.ip++];
+            if (nameIdx >= chunk.constants.size())
+                throw std::runtime_error("FIELD_GET constant index out of range.");
+            auto* name = std::get_if<std::string>(&chunk.constants[nameIdx]);
+            if (!name) throw std::runtime_error("FIELD_GET: constant is not a string.");
+            Value obj = pop();
+            if (auto rec = std::get_if<RecordPtr>(&obj)) {
+                if (!*rec) throw std::runtime_error("Field access on null record.");
+                auto it = (*rec)->data.find(*name);
+                push(it == (*rec)->data.end() ? Value{std::monostate{}} : it->second);
+            } else {
+                throw std::runtime_error("Field access on non-record.");
+            }
+            break;
+        }
+
+        case OpCode::FIELD_SET: {
+            if (frame.ip >= chunk.code.size())
+                throw std::runtime_error("FIELD_SET missing operand.");
+            uint8_t nameIdx = chunk.code[frame.ip++];
+            if (nameIdx >= chunk.constants.size())
+                throw std::runtime_error("FIELD_SET constant index out of range.");
+            auto* name = std::get_if<std::string>(&chunk.constants[nameIdx]);
+            if (!name) throw std::runtime_error("FIELD_SET: constant is not a string.");
+            // Stack: [..., value, object]
+            Value obj = pop();
+            Value& val = peek(0);  // value stays on stack
+            if (auto rec = std::get_if<RecordPtr>(&obj)) {
+                if (!*rec) throw std::runtime_error("Field set on null record.");
+                (*rec)->data[*name] = val;
+            } else {
+                throw std::runtime_error("Field set on non-record.");
+            }
             break;
         }
 

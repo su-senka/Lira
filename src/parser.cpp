@@ -257,14 +257,10 @@ ExprPtr Parser::assignment() {
         Token equals = previous();
         ExprPtr value = assignment();
 
-        // Only IDENT = expr supported for now
-        if (auto var = dynamic_cast<VariableExpr*>(expr.get())) {
-            Token name = var->name;
-            return std::make_unique<BinaryExpr>(
-                std::make_unique<VariableExpr>(std::move(name)),
-                std::move(equals),
-                std::move(value)
-            );
+        if (dynamic_cast<VariableExpr*>(expr.get()) ||
+            dynamic_cast<IndexExpr*>(expr.get()) ||
+            dynamic_cast<FieldExpr*>(expr.get())) {
+            return std::make_unique<BinaryExpr>(std::move(expr), std::move(equals), std::move(value));
         }
 
         throw error(equals, "Invalid assignment target.");
@@ -359,12 +355,19 @@ ExprPtr Parser::unary() {
 ExprPtr Parser::call() {
     ExprPtr expr = primary();
 
-    // Handle chained calls: f(a)(b)
     while (true) {
         if (match({TokenType::LEFT_PAREN})) {
             Token paren = previous();
             auto args = argument_list();
             expr = std::make_unique<CallExpr>(std::move(expr), std::move(paren), std::move(args));
+        } else if (match({TokenType::LEFT_BRACKET})) {
+            Token bracket = previous();
+            ExprPtr index = expression();
+            consume(TokenType::RIGHT_BRACKET, "Expected ']' after index.");
+            expr = std::make_unique<IndexExpr>(std::move(expr), std::move(index), std::move(bracket));
+        } else if (match({TokenType::DOT})) {
+            Token name = consume(TokenType::IDENTIFIER, "Expected field name after '.'.");
+            expr = std::make_unique<FieldExpr>(std::move(expr), std::move(name));
         } else {
             break;
         }
@@ -400,6 +403,33 @@ ExprPtr Parser::primary() {
         ExprPtr expr = expression();
         consume(TokenType::RIGHT_PAREN, "Expected ')' after expression.");
         return std::make_unique<GroupingExpr>(std::move(expr));
+    }
+
+    if (match({TokenType::LEFT_BRACKET})) {
+        Token bracket = previous();
+        std::vector<ExprPtr> elements;
+        if (!check(TokenType::RIGHT_BRACKET)) {
+            do {
+                elements.push_back(expression());
+            } while (match({TokenType::COMMA}));
+        }
+        consume(TokenType::RIGHT_BRACKET, "Expected ']' after array elements.");
+        return std::make_unique<ArrayExpr>(std::move(bracket), std::move(elements));
+    }
+
+    if (match({TokenType::LEFT_BRACE})) {
+        Token brace = previous();
+        std::vector<std::pair<Token, ExprPtr>> fields;
+        if (!check(TokenType::RIGHT_BRACE)) {
+            do {
+                Token key = consume(TokenType::IDENTIFIER, "Expected field name.");
+                consume(TokenType::COLON, "Expected ':' after field name.");
+                ExprPtr val = expression();
+                fields.push_back({std::move(key), std::move(val)});
+            } while (match({TokenType::COMMA}));
+        }
+        consume(TokenType::RIGHT_BRACE, "Expected '}' after record fields.");
+        return std::make_unique<RecordExpr>(std::move(brace), std::move(fields));
     }
 
     if (match({TokenType::FN})) {

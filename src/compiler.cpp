@@ -356,6 +356,14 @@ void Compiler::compile_expr(const Expr* expr) {
         compile_call(e);
     } else if (auto e = dynamic_cast<const FnExpr*>(expr)) {
         compile_fn_expr(e);
+    } else if (auto e = dynamic_cast<const ArrayExpr*>(expr)) {
+        compile_array_expr(e);
+    } else if (auto e = dynamic_cast<const IndexExpr*>(expr)) {
+        compile_index_expr(e);
+    } else if (auto e = dynamic_cast<const RecordExpr*>(expr)) {
+        compile_record_expr(e);
+    } else if (auto e = dynamic_cast<const FieldExpr*>(expr)) {
+        compile_field_expr(e);
     } else {
         throw std::runtime_error("Unknown expression type in compiler.");
     }
@@ -431,28 +439,46 @@ void Compiler::compile_unary(const UnaryExpr* expr) {
 }
 
 void Compiler::compile_binary(const BinaryExpr* expr) {
-    // Assignment is stored as BinaryExpr(VariableExpr, EQUAL, value) by the parser.
     if (expr->op.type == TokenType::EQUAL) {
-        compile_expr(expr->right.get());  // compile value; SET_* peeks, so it stays on stack
+        compile_expr(expr->right.get());  // value stays on stack as the expression result
 
-        const auto* var = dynamic_cast<const VariableExpr*>(expr->left.get());
-        if (!var) throw std::runtime_error("Invalid assignment target.");
-
-        int slot = resolve_local(current_, var->name);
-        if (slot >= 0) {
-            emit(OpCode::SET_LOCAL, expr->op.line);
-            emit_u8(static_cast<uint8_t>(slot), expr->op.line);
+        if (auto var = dynamic_cast<const VariableExpr*>(expr->left.get())) {
+            int slot = resolve_local(current_, var->name);
+            if (slot >= 0) {
+                emit(OpCode::SET_LOCAL, expr->op.line);
+                emit_u8(static_cast<uint8_t>(slot), expr->op.line);
+                return;
+            }
+            int up = resolve_upvalue(current_, var->name);
+            if (up >= 0) {
+                emit(OpCode::SET_UPVALUE, expr->op.line);
+                emit_u8(static_cast<uint8_t>(up), expr->op.line);
+                return;
+            }
+            int nameIdx = current_func().chunk.add_constant(Value{std::string(var->name.lexeme)});
+            emit(OpCode::SET_GLOBAL, expr->op.line);
+            emit_u8(static_cast<uint8_t>(nameIdx), expr->op.line);
             return;
         }
-        int up = resolve_upvalue(current_, var->name);
-        if (up >= 0) {
-            emit(OpCode::SET_UPVALUE, expr->op.line);
-            emit_u8(static_cast<uint8_t>(up), expr->op.line);
+
+        if (auto idx = dynamic_cast<const IndexExpr*>(expr->left.get())) {
+            // stack: [value], then push object + index for INDEX_SET
+            compile_expr(idx->object.get());
+            compile_expr(idx->index.get());
+            emit(OpCode::INDEX_SET, expr->op.line);
             return;
         }
-        int nameIdx = current_func().chunk.add_constant(Value{std::string(var->name.lexeme)});
-        emit(OpCode::SET_GLOBAL, expr->op.line);
-        emit_u8(static_cast<uint8_t>(nameIdx), expr->op.line);
+
+        if (auto fld = dynamic_cast<const FieldExpr*>(expr->left.get())) {
+            // stack: [value], then push object for FIELD_SET
+            compile_expr(fld->object.get());
+            int nameIdx = current_func().chunk.add_constant(Value{std::string(fld->name.lexeme)});
+            emit(OpCode::FIELD_SET, expr->op.line);
+            emit_u8(static_cast<uint8_t>(nameIdx), expr->op.line);
+            return;
+        }
+
+        throw std::runtime_error("Invalid assignment target.");
     }
 
     compile_expr(expr->left.get());
@@ -514,6 +540,39 @@ void Compiler::compile_call(const CallExpr* expr) {
 }
 
 // ===== Function compilation =====
+
+void Compiler::compile_array_expr(const ArrayExpr* expr) {
+    for (const auto& elem : expr->elements) {
+        compile_expr(elem.get());
+    }
+    emit(OpCode::MAKE_ARRAY, expr->bracket.line);
+    emit_u8(static_cast<uint8_t>(expr->elements.size()), expr->bracket.line);
+}
+
+void Compiler::compile_index_expr(const IndexExpr* expr) {
+    compile_expr(expr->object.get());
+    compile_expr(expr->index.get());
+    emit(OpCode::INDEX_GET, expr->bracket.line);
+}
+
+void Compiler::compile_record_expr(const RecordExpr* expr) {
+    for (const auto& [key, val] : expr->fields) {
+        // Push key as a string constant, then the value.
+        int nameIdx = current_func().chunk.add_constant(Value{std::string(key.lexeme)});
+        emit(OpCode::CONSTANT, key.line);
+        emit_u8(static_cast<uint8_t>(nameIdx), key.line);
+        compile_expr(val.get());
+    }
+    emit(OpCode::MAKE_RECORD, expr->brace.line);
+    emit_u8(static_cast<uint8_t>(expr->fields.size()), expr->brace.line);
+}
+
+void Compiler::compile_field_expr(const FieldExpr* expr) {
+    compile_expr(expr->object.get());
+    int nameIdx = current_func().chunk.add_constant(Value{std::string(expr->name.lexeme)});
+    emit(OpCode::FIELD_GET, expr->name.line);
+    emit_u8(static_cast<uint8_t>(nameIdx), expr->name.line);
+}
 
 // compile_fn_expr: called when encountering fn(params) { body }
 // It compiles the function and then emits MAKE_CLOSURE <fnIndex>

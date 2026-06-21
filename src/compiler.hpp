@@ -106,6 +106,10 @@ private:
     void compile_grouping(const GroupingExpr* expr);
     void compile_call(const CallExpr* expr);
     void compile_fn_expr(const FnExpr* expr);
+    void compile_array_expr(const ArrayExpr* expr);
+    void compile_index_expr(const IndexExpr* expr);
+    void compile_record_expr(const RecordExpr* expr);
+    void compile_field_expr(const FieldExpr* expr);
 
     // Function compilation helper
     int compile_function(const std::vector<Token>& params,
