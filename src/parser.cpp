@@ -145,13 +145,20 @@ StmtPtr Parser::fn_declaration() {
 }
 
 StmtPtr Parser::statement() {
-    if (match({TokenType::IF}))         return if_statement();
     if (match({TokenType::WHILE}))      return while_statement();
     if (match({TokenType::FOR}))        return for_statement();
     if (match({TokenType::BREAK}))      return break_statement();
     if (match({TokenType::CONTINUE}))   return continue_statement();
     if (match({TokenType::RETURN}))     return return_statement();
-    if (match({TokenType::LEFT_BRACE})) return block_statement();
+
+    // 'if' and '{' are expressions. In statement position they are wrapped in
+    // an expression statement, and (Rust-style) the trailing ';' is optional.
+    if (check(TokenType::IF) || (check(TokenType::LEFT_BRACE) && !record_literal_ahead())) {
+        ExprPtr e = expression();
+        match({TokenType::SEMICOLON}); // optional
+        return std::make_unique<ExprStmt>(std::move(e));
+    }
+
     return expression_statement();
 }
 
@@ -171,7 +178,8 @@ StmtPtr Parser::for_statement() {
     ExprPtr update = expression();
     consume(TokenType::RIGHT_PAREN, "Expected ')' after 'for' clauses.");
 
-    StmtPtr body = statement();
+    consume(TokenType::LEFT_BRACE, "Expected '{' before 'for' body.");
+    ExprPtr body = block_expr();
 
     return std::make_unique<ForStmt>(std::move(for_tok), std::move(init),
                                      std::move(condition), std::move(update),
@@ -190,20 +198,27 @@ StmtPtr Parser::continue_statement() {
     return std::make_unique<ContinueStmt>(std::move(kw));
 }
 
-StmtPtr Parser::if_statement() {
+// if_expr is entered with the 'if' token already consumed (previous()).
+ExprPtr Parser::if_expr() {
     Token if_token = previous();
     consume(TokenType::LEFT_PAREN, "Expected '(' after 'if'.");
     ExprPtr condition = expression();
     consume(TokenType::RIGHT_PAREN, "Expected ')' after if condition.");
 
-    StmtPtr then_branch = statement();
+    consume(TokenType::LEFT_BRACE, "Expected '{' after if condition.");
+    ExprPtr then_branch = block_expr();
 
-    StmtPtr else_branch = nullptr;
+    ExprPtr else_branch = nullptr;
     if (match({TokenType::ELSE})) {
-        else_branch = statement();
+        if (match({TokenType::IF})) {
+            else_branch = if_expr();           // else if ...
+        } else {
+            consume(TokenType::LEFT_BRACE, "Expected '{' after 'else'.");
+            else_branch = block_expr();
+        }
     }
 
-    return std::make_unique<IfStmt>(
+    return std::make_unique<IfExpr>(
         std::move(if_token), std::move(condition),
         std::move(then_branch), std::move(else_branch));
 }
@@ -214,7 +229,8 @@ StmtPtr Parser::while_statement() {
     ExprPtr condition = expression();
     consume(TokenType::RIGHT_PAREN, "Expected ')' after while condition.");
 
-    StmtPtr body = statement();
+    consume(TokenType::LEFT_BRACE, "Expected '{' before 'while' body.");
+    ExprPtr body = block_expr();
 
     return std::make_unique<WhileStmt>(
         std::move(while_token), std::move(condition), std::move(body));
@@ -238,15 +254,54 @@ StmtPtr Parser::return_statement() {
     return std::make_unique<ReturnStmt>(std::move(keyword), std::move(value));
 }
 
-StmtPtr Parser::block_statement() {
+// Two-token lookahead with the cursor sitting on '{': distinguishes a record
+// literal ("{}" or "{ ident : ...") from a block expression.
+bool Parser::record_literal_ahead() const {
+    // tokens[current] is '{'
+    size_t i = current + 1;
+    if (i >= tokens.size()) return false;
+    if (tokens[i].type == TokenType::RIGHT_BRACE) return true;          // {}  → empty record
+    if (tokens[i].type == TokenType::IDENTIFIER &&
+        i + 1 < tokens.size() &&
+        tokens[i + 1].type == TokenType::COLON) return true;           // { ident : ... → record
+    return false;
+}
+
+// block_expr is entered with the opening '{' already consumed.
+ExprPtr Parser::block_expr() {
     std::vector<StmtPtr> statements;
+    ExprPtr tail = nullptr;
 
     while (!check(TokenType::RIGHT_BRACE) && !is_at_end()) {
-        statements.push_back(declaration());
+        // Declarations and non-expression statements consume their own terminator.
+        if (check(TokenType::LET) || check(TokenType::VAR) || check(TokenType::FN) ||
+            check(TokenType::RETURN) || check(TokenType::WHILE) || check(TokenType::FOR) ||
+            check(TokenType::BREAK) || check(TokenType::CONTINUE)) {
+            statements.push_back(declaration());
+            continue;
+        }
+
+        // Otherwise an expression: it is either the block's tail value (no ';',
+        // directly before '}'), a block-like statement (if/block, ';' optional),
+        // or an ordinary expression statement (';' required).
+        ExprPtr e = expression();
+        if (check(TokenType::RIGHT_BRACE)) {
+            tail = std::move(e);
+            break;
+        }
+
+        bool block_like = dynamic_cast<IfExpr*>(e.get()) || dynamic_cast<BlockExpr*>(e.get());
+        if (match({TokenType::SEMICOLON})) {
+            statements.push_back(std::make_unique<ExprStmt>(std::move(e)));
+        } else if (block_like) {
+            statements.push_back(std::make_unique<ExprStmt>(std::move(e)));
+        } else {
+            consume(TokenType::SEMICOLON, "Expected ';' after expression.");
+        }
     }
 
     consume(TokenType::RIGHT_BRACE, "Expected '}' after block.");
-    return std::make_unique<BlockStmt>(std::move(statements));
+    return std::make_unique<BlockExpr>(std::move(statements), std::move(tail));
 }
 
 // ===== Expressions =====
@@ -422,19 +477,27 @@ ExprPtr Parser::primary() {
         return std::make_unique<ArrayExpr>(std::move(bracket), std::move(elements));
     }
 
-    if (match({TokenType::LEFT_BRACE})) {
-        Token brace = previous();
-        std::vector<std::pair<Token, ExprPtr>> fields;
-        if (!check(TokenType::RIGHT_BRACE)) {
-            do {
-                Token key = consume(TokenType::IDENTIFIER, "Expected field name.");
-                consume(TokenType::COLON, "Expected ':' after field name.");
-                ExprPtr val = expression();
-                fields.push_back({std::move(key), std::move(val)});
-            } while (match({TokenType::COMMA}));
+    if (check(TokenType::LEFT_BRACE)) {
+        if (record_literal_ahead()) {
+            Token brace = advance(); // consume '{'
+            std::vector<std::pair<Token, ExprPtr>> fields;
+            if (!check(TokenType::RIGHT_BRACE)) {
+                do {
+                    Token key = consume(TokenType::IDENTIFIER, "Expected field name.");
+                    consume(TokenType::COLON, "Expected ':' after field name.");
+                    ExprPtr val = expression();
+                    fields.push_back({std::move(key), std::move(val)});
+                } while (match({TokenType::COMMA}));
+            }
+            consume(TokenType::RIGHT_BRACE, "Expected '}' after record fields.");
+            return std::make_unique<RecordExpr>(std::move(brace), std::move(fields));
         }
-        consume(TokenType::RIGHT_BRACE, "Expected '}' after record fields.");
-        return std::make_unique<RecordExpr>(std::move(brace), std::move(fields));
+        advance(); // consume '{'
+        return block_expr();
+    }
+
+    if (match({TokenType::IF})) {
+        return if_expr();
     }
 
     if (match({TokenType::FN})) {

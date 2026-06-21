@@ -89,7 +89,7 @@ int Compiler::resolve_local(int funcIndex, const Token& name) const {
     const auto& locals = fn.locals;
     for (int i = static_cast<int>(locals.size()) - 1; i >= 0; --i) {
         if (locals[i].name.lexeme == name.lexeme) {
-            return i;
+            return locals[i].slot;  // absolute stack slot, not the vector index
         }
     }
     return -1;
@@ -136,8 +136,8 @@ int Compiler::resolve_upvalue(int funcIndex, const Token& name) {
     return -1; // not found
 }
 
-void Compiler::add_local(const Token& name, bool isMutable) {
-    Local local{name, current_func().scopeDepth, false, isMutable};
+void Compiler::add_local(const Token& name, bool isMutable, int slot) {
+    Local local{name, current_func().scopeDepth, false, isMutable, slot};
     current_func().locals.push_back(std::move(local));
 }
 
@@ -150,10 +150,6 @@ void Compiler::compile_stmt(const Stmt* stmt) {
         compile_let(s);
     } else if (auto s = dynamic_cast<const ReturnStmt*>(stmt)) {
         compile_return(s);
-    } else if (auto s = dynamic_cast<const BlockStmt*>(stmt)) {
-        compile_block_stmt(s);
-    } else if (auto s = dynamic_cast<const IfStmt*>(stmt)) {
-        compile_if(s);
     } else if (auto s = dynamic_cast<const WhileStmt*>(stmt)) {
         compile_while(s);
     } else if (auto s = dynamic_cast<const ForStmt*>(stmt)) {
@@ -170,33 +166,37 @@ void Compiler::compile_stmt(const Stmt* stmt) {
 }
 
 void Compiler::compile_let(const LetStmt* stmt) {
-    // Compile initializer: leaves value on stack.
+    // The initializer's value will occupy the next free stack slot.
+    int slot = current_func().stack_height;
     compile_expr(stmt->initializer.get());
 
     // Allocate a local slot in the current function. 'let' bindings are
     // immutable; 'var' bindings may be reassigned.
-    add_local(stmt->name, stmt->is_mutable);
+    add_local(stmt->name, stmt->is_mutable, slot);
     // The value stays on the stack at [base + slot].
 }
 
 void Compiler::compile_expr_stmt(const ExprStmt* stmt) {
-    compile_expr(stmt->expression.get());
+    compile_expr(stmt->expression.get());   // leaves value on top (stack_height += 1)
     if (current_func().scopeDepth > 0) {
         emit(OpCode::POP, 0);
+        current_func().stack_height -= 1;
     } else {
         // At depth 0 the result stays on the stack so the VM can return the
         // program's last evaluated value.  Record it as an anonymous local so
-        // that the slot indices of subsequent 'let' declarations stay correct.
+        // that the slots of subsequent declarations stay correct.
         Token anon{TokenType::NIL, "", 0, 0};
-        add_local(anon, /*isMutable*/false);
+        add_local(anon, /*isMutable*/false, current_func().stack_height - 1);
     }
 }
 
 void Compiler::compile_fn_decl(const FnDeclStmt* stmt) {
     // Declare the local BEFORE compiling the body so the body can capture
     // this name as an upvalue, enabling direct recursion. Function bindings
-    // are immutable — you cannot reassign a declared function's name.
-    add_local(stmt->name, /*isMutable*/false);
+    // are immutable — you cannot reassign a declared function's name. The
+    // closure value will land in the next free slot.
+    int slot = current_func().stack_height;
+    add_local(stmt->name, /*isMutable*/false, slot);
 
     int fnIndex = compile_function(stmt->params, stmt->body, stmt->name.line);
 
@@ -204,55 +204,111 @@ void Compiler::compile_fn_decl(const FnDeclStmt* stmt) {
     // that add_local reserved above.
     emit(OpCode::MAKE_CLOSURE, stmt->name.line);
     emit_u8(static_cast<uint8_t>(fnIndex), stmt->name.line);
+    current_func().stack_height += 1;
 }
 
 void Compiler::compile_return(const ReturnStmt* stmt) {
+    int entry = current_func().stack_height;
     if (stmt->value) {
         compile_expr(stmt->value.get());
     } else {
         // return with no value pushes nil
         emit_constant(std::monostate{}, stmt->keyword.line);
+        current_func().stack_height += 1;
     }
     emit(OpCode::RETURN, stmt->keyword.line);
+    // The value is consumed by RETURN; restore height for any (dead) code after.
+    current_func().stack_height = entry;
 }
 
-void Compiler::compile_block_stmt(const BlockStmt* stmt) {
-    // Enter new scope
+// A block expression evaluates its statements in a new scope and leaves the
+// value of its trailing expression (or nil) on the stack — net stack effect +1.
+void Compiler::compile_block_expr(const BlockExpr* expr) {
     current_func().scopeDepth++;
+    size_t locals_before = current_func().locals.size();
 
-    // Compile all statements in the block
-    for (const auto& s : stmt->statements) {
+    for (const auto& s : expr->statements) {
         compile_stmt(s.get());
     }
 
-    // Exit scope: pop locals defined in this block
-    while (!current_func().locals.empty() &&
-           current_func().locals.back().depth > current_func().scopeDepth - 1) {
+    // Produce the block's value on top of the stack.
+    if (expr->tail) {
+        compile_expr(expr->tail.get());
+    } else {
+        emit_constant(std::monostate{}, 0); // empty / statement-terminated block → nil
+        current_func().stack_height += 1;
+    }
+
+    // Discard block-scoped locals while keeping the result on top. The locals
+    // occupy k contiguous slots just below the result; copy the result down into
+    // the first of them, then pop the k slots above it.
+    int k = static_cast<int>(current_func().locals.size() - locals_before);
+    if (k > 0) {
+        int first_slot = current_func().locals[locals_before].slot;
+        emit(OpCode::SET_LOCAL, 0);
+        emit_u8(static_cast<uint8_t>(first_slot), 0);
+        for (int i = 0; i < k; ++i) emit(OpCode::POP, 0);
+        for (int i = 0; i < k; ++i) current_func().locals.pop_back();
+    }
+
+    // Net effect is +1; compile_expr's dispatcher snaps stack_height afterwards.
+    current_func().scopeDepth--;
+}
+
+// Compiles a block expression for its side effects only, leaving nothing on the
+// stack (net effect 0). Used for loop bodies.
+void Compiler::compile_block_as_statement(const BlockExpr* expr) {
+    int entry_height = current_func().stack_height;
+    current_func().scopeDepth++;
+    size_t locals_before = current_func().locals.size();
+
+    for (const auto& s : expr->statements) {
+        compile_stmt(s.get());
+    }
+    if (expr->tail) {
+        compile_expr(expr->tail.get());
+        emit(OpCode::POP, 0); // discard the trailing value
+    }
+
+    int k = static_cast<int>(current_func().locals.size() - locals_before);
+    for (int i = 0; i < k; ++i) {
         current_func().locals.pop_back();
         emit(OpCode::POP, 0);
     }
 
+    // This helper bypasses the compile_expr dispatcher, so restore height here.
+    current_func().stack_height = entry_height;
     current_func().scopeDepth--;
 }
 
-void Compiler::compile_if(const IfStmt* stmt) {
-    int line = stmt->if_token.line;
+void Compiler::compile_loop_body(const Expr* body) {
+    const auto* block = dynamic_cast<const BlockExpr*>(body);
+    if (!block) throw std::runtime_error("Loop body must be a block.");
+    compile_block_as_statement(block);
+}
 
-    compile_expr(stmt->condition.get());         // push condition
+// An if expression leaves the value of the taken branch on the stack (or nil
+// when the condition is false and there is no else branch) — net effect +1.
+void Compiler::compile_if_expr(const IfExpr* expr) {
+    int line = expr->if_token.line;
+    int height = current_func().stack_height;    // height before the condition
+
+    compile_expr(expr->condition.get());         // height + 1
 
     int then_jump = emit_jump(OpCode::JUMP_IF_FALSE, line);
-    emit(OpCode::POP, line);                     // pop truthy condition
-    compile_stmt(stmt->then_branch.get());
+    emit(OpCode::POP, line);                      // pop truthy condition
+    current_func().stack_height = height;         // branch runs at the base height
+    compile_expr(expr->then_branch.get());        // leaves the then-value (height + 1)
 
-    // Always emit a jump after the then-branch so the else-path POP below is
-    // only reached when the condition was false (jumped here via then_jump).
     int else_jump = emit_jump(OpCode::JUMP, line);
 
     patch_jump(then_jump);
-    emit(OpCode::POP, line);                     // pop falsy condition
-
-    if (stmt->else_branch) {
-        compile_stmt(stmt->else_branch.get());
+    emit(OpCode::POP, line);                       // pop falsy condition
+    current_func().stack_height = height;          // else branch also at base height
+    if (expr->else_branch) {
+        compile_expr(expr->else_branch.get());     // leaves the else-value
+    } else {
+        emit_constant(std::monostate{}, line);     // no else → nil
     }
 
     patch_jump(else_jump);
@@ -260,54 +316,62 @@ void Compiler::compile_if(const IfStmt* stmt) {
 
 void Compiler::compile_while(const WhileStmt* stmt) {
     int line = stmt->while_token.line;
+    int height = current_func().stack_height;  // loop is net 0
 
     int loop_start = static_cast<int>(current_func().chunk.code.size());
 
-    compile_expr(stmt->condition.get());
+    compile_expr(stmt->condition.get());        // height + 1
     int exit_jump = emit_jump(OpCode::JUMP_IF_FALSE, line);
-    emit(OpCode::POP, line);
+    emit(OpCode::POP, line);                     // pop condition (true path)
+    current_func().stack_height = height;        // body runs at the base height
 
     loop_stack_.push_back({loop_start, /*has_update*/false, {}, {}});
-    compile_stmt(stmt->body.get());
+    compile_loop_body(stmt->body.get());
     LoopContext ctx = loop_stack_.back();
     loop_stack_.pop_back();
 
     emit_loop(loop_start, line);
 
     patch_jump(exit_jump);
-    emit(OpCode::POP, line);
+    emit(OpCode::POP, line);                      // pop condition (exit path)
+    current_func().stack_height = height;
 
     for (int idx : ctx.break_jumps) patch_jump(idx);
 }
 
 void Compiler::compile_for(const ForStmt* stmt) {
     int line = stmt->for_token.line;
+    int outer_height = current_func().stack_height;
 
-    // Open a scope for the init variable.
+    // Open a scope for the init variable (a 'var' that lives across iterations).
     current_func().scopeDepth++;
-    compile_stmt(stmt->init.get());
+    compile_stmt(stmt->init.get());              // outer_height + 1 (the loop var)
+    int body_height = current_func().stack_height;
 
     int loop_start = static_cast<int>(current_func().chunk.code.size());
 
-    compile_expr(stmt->condition.get());
+    compile_expr(stmt->condition.get());         // body_height + 1
     int exit_jump = emit_jump(OpCode::JUMP_IF_FALSE, line);
-    emit(OpCode::POP, line);
+    emit(OpCode::POP, line);                      // pop condition (true path)
+    current_func().stack_height = body_height;
 
     loop_stack_.push_back({loop_start, /*has_update*/true, {}, {}});
-    compile_stmt(stmt->body.get());
+    compile_loop_body(stmt->body.get());
     LoopContext ctx = loop_stack_.back();
     loop_stack_.pop_back();
 
     // Patch continue jumps to the update step.
     for (int idx : ctx.continue_jumps) patch_jump(idx);
 
-    compile_expr(stmt->update.get());
-    emit(OpCode::POP, line);  // discard update result
+    compile_expr(stmt->update.get());            // body_height + 1
+    emit(OpCode::POP, line);                      // discard update result
+    current_func().stack_height = body_height;
 
     emit_loop(loop_start, line);
 
     patch_jump(exit_jump);
-    emit(OpCode::POP, line);
+    emit(OpCode::POP, line);                      // pop condition (exit path)
+    current_func().stack_height = body_height;
 
     for (int idx : ctx.break_jumps) patch_jump(idx);
 
@@ -317,6 +381,7 @@ void Compiler::compile_for(const ForStmt* stmt) {
         current_func().locals.pop_back();
         emit(OpCode::POP, line);
     }
+    current_func().stack_height = outer_height;
     current_func().scopeDepth--;
 }
 
@@ -344,6 +409,11 @@ void Compiler::compile_continue(const ContinueStmt* stmt) {
 // ===== Expression compilation =====
 
 void Compiler::compile_expr(const Expr* expr) {
+    // Invariant: every expression has a net stack effect of +1. We enforce it
+    // here by snapping stack_height to entry+1 afterwards, which keeps local
+    // slot assignment correct regardless of any internal branching/pops.
+    const int entry_height = current_func().stack_height;
+
     if (auto e = dynamic_cast<const LiteralExpr*>(expr)) {
         compile_literal(e);
     } else if (auto e = dynamic_cast<const VariableExpr*>(expr)) {
@@ -360,6 +430,10 @@ void Compiler::compile_expr(const Expr* expr) {
         compile_call(e);
     } else if (auto e = dynamic_cast<const FnExpr*>(expr)) {
         compile_fn_expr(e);
+    } else if (auto e = dynamic_cast<const BlockExpr*>(expr)) {
+        compile_block_expr(e);
+    } else if (auto e = dynamic_cast<const IfExpr*>(expr)) {
+        compile_if_expr(e);
     } else if (auto e = dynamic_cast<const ArrayExpr*>(expr)) {
         compile_array_expr(e);
     } else if (auto e = dynamic_cast<const IndexExpr*>(expr)) {
@@ -371,6 +445,8 @@ void Compiler::compile_expr(const Expr* expr) {
     } else {
         throw std::runtime_error("Unknown expression type in compiler.");
     }
+
+    current_func().stack_height = entry_height + 1;
 }
 
 void Compiler::compile_literal(const LiteralExpr* expr) {
@@ -516,12 +592,14 @@ void Compiler::compile_binary(const BinaryExpr* expr) {
 
 void Compiler::compile_logical(const LogicalExpr* expr) {
     int line = expr->op.line;
-    compile_expr(expr->left.get());
+    int height = current_func().stack_height;
+    compile_expr(expr->left.get());       // height + 1
 
     if (expr->op.type == TokenType::AND_AND) {
         // Short-circuit: if left is falsy it stays on the stack as the result.
         int end_jump = emit_jump(OpCode::JUMP_IF_FALSE, line);
         emit(OpCode::POP, line);          // discard truthy left; right becomes result
+        current_func().stack_height = height;
         compile_expr(expr->right.get());
         patch_jump(end_jump);
     } else {
@@ -530,6 +608,7 @@ void Compiler::compile_logical(const LogicalExpr* expr) {
         int end_jump  = emit_jump(OpCode::JUMP, line);           // left is true  → skip right
         patch_jump(else_jump);
         emit(OpCode::POP, line);          // discard falsy left; right becomes result
+        current_func().stack_height = height;
         compile_expr(expr->right.get());
         patch_jump(end_jump);
     }
@@ -610,9 +689,11 @@ int Compiler::compile_function(const std::vector<Token>& params,
 
     // Add parameters as locals in order. Parameters are immutable bindings
     // (consistent with 'let'); rebind with 'var' inside the body to mutate.
-    for (const auto& param : params) {
-        ctx.locals.push_back(Local{param, 0, false, /*isMutable*/false});
+    // They occupy slots 0..arity-1, so the stack starts at height = arity.
+    for (int i = 0; i < static_cast<int>(params.size()); ++i) {
+        ctx.locals.push_back(Local{params[i], 0, false, /*isMutable*/false, /*slot*/i});
     }
+    ctx.stack_height = static_cast<int>(params.size());
 
     // Append to functions_ and switch current_ temporarily.
     functions_.push_back(std::move(ctx));

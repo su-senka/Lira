@@ -40,6 +40,7 @@ private:
         int depth;        // scope depth
         bool isCaptured;  // whether this local is captured by any inner function
         bool isMutable;   // 'var' binding (true) vs 'let' binding (false)
+        int slot;         // absolute stack slot relative to the frame base
     };
 
     struct FunctionContext {
@@ -51,6 +52,11 @@ private:
 
         int scopeDepth = 0;
         int enclosing = -1; // index into functions_ of enclosing function, or -1 for top-level
+
+        // Number of values currently live on the operand stack above the frame
+        // base (locals + pending temporaries). Used to assign correct slots to
+        // locals declared mid-expression (e.g. inside a block expression).
+        int stack_height = 0;
     };
 
     // Tracks the enclosing loop for break/continue.
@@ -91,8 +97,6 @@ private:
     void compile_fn_decl(const FnDeclStmt* stmt);
     void compile_let(const LetStmt* stmt);
     void compile_return(const ReturnStmt* stmt);
-    void compile_block_stmt(const BlockStmt* stmt);
-    void compile_if(const IfStmt* stmt);
     void compile_while(const WhileStmt* stmt);
     void compile_for(const ForStmt* stmt);
     void compile_break(const BreakStmt* stmt);
@@ -108,6 +112,13 @@ private:
     void compile_grouping(const GroupingExpr* expr);
     void compile_call(const CallExpr* expr);
     void compile_fn_expr(const FnExpr* expr);
+    void compile_block_expr(const BlockExpr* expr);
+    void compile_if_expr(const IfExpr* expr);
+    // Compiles a block expression purely for its side effects, leaving nothing
+    // on the stack (used for loop bodies).
+    void compile_block_as_statement(const BlockExpr* expr);
+    // Loop bodies are always block expressions; compiles one for effect.
+    void compile_loop_body(const Expr* body);
     void compile_array_expr(const ArrayExpr* expr);
     void compile_index_expr(const IndexExpr* expr);
     void compile_record_expr(const RecordExpr* expr);
@@ -122,7 +133,7 @@ private:
     int resolve_local(int funcIndex, const Token& name) const;
     int resolve_upvalue(int funcIndex, const Token& name);
     int add_upvalue(FunctionContext& fn, uint8_t index, bool isLocal, bool isMutable);
-    void add_local(const Token& name, bool isMutable);
+    void add_local(const Token& name, bool isMutable, int slot);
 };
 
 } // namespace lira

@@ -4,6 +4,7 @@ add_executable(lira_tests
         test_compiler.cpp
         test_vm_closures.cpp
         test_control_flow.cpp
+        test_expressions.cpp
 )
 
 target_link_libraries(lira_tests

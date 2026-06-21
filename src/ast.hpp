@@ -138,6 +138,35 @@ struct FieldExpr : Expr {
     void accept(ExprVisitor& v) const override;
 };
 
+// Block expression: { stmt* tail? }
+// Evaluates its statements in a new scope, then yields the value of its
+// trailing expression (tail). If there is no trailing expression, yields nil.
+struct BlockExpr : Expr {
+    std::vector<StmtPtr> statements;
+    ExprPtr tail;        // nullable → block yields nil
+
+    BlockExpr(std::vector<StmtPtr> statements, ExprPtr tail)
+        : statements(std::move(statements)), tail(std::move(tail)) {}
+    void accept(ExprVisitor& v) const override;
+};
+
+// If expression: if (cond) then_branch [else else_branch]
+// Branches are expressions (usually block expressions). When the condition is
+// false and there is no else branch, the value is nil.
+struct IfExpr : Expr {
+    Token if_token;
+    ExprPtr condition;
+    ExprPtr then_branch;
+    ExprPtr else_branch; // nullable → nil when condition is false
+
+    IfExpr(Token if_token, ExprPtr cond, ExprPtr then_br, ExprPtr else_br)
+        : if_token(std::move(if_token)),
+          condition(std::move(cond)),
+          then_branch(std::move(then_br)),
+          else_branch(std::move(else_br)) {}
+    void accept(ExprVisitor& v) const override;
+};
+
 // Function expression: fn(params) { body }
 struct FnExpr : Expr {
     Token fn_token;           // FN keyword
@@ -181,15 +210,6 @@ struct ReturnStmt : Stmt {
     void accept(StmtVisitor& v) const override;
 };
 
-// { declaration* }
-struct BlockStmt : Stmt {
-    std::vector<StmtPtr> statements;
-
-    explicit BlockStmt(std::vector<StmtPtr> statements)
-        : statements(std::move(statements)) {}
-    void accept(StmtVisitor& v) const override;
-};
-
 // let name = initializer;  (is_mutable distinguishes 'let' from 'var')
 struct LetStmt : Stmt {
     Token name;
@@ -201,43 +221,28 @@ struct LetStmt : Stmt {
     void accept(StmtVisitor& v) const override;
 };
 
-// if (condition) then_branch [else else_branch]
-struct IfStmt : Stmt {
-    Token if_token;
-    ExprPtr condition;
-    StmtPtr then_branch;
-    StmtPtr else_branch; // null when there is no else
-
-    IfStmt(Token if_token, ExprPtr cond, StmtPtr then_br, StmtPtr else_br)
-        : if_token(std::move(if_token)),
-          condition(std::move(cond)),
-          then_branch(std::move(then_br)),
-          else_branch(std::move(else_br)) {}
-    void accept(StmtVisitor& v) const override;
-};
-
-// while (condition) body
+// while (condition) body   (body is a block expression, executed for effect)
 struct WhileStmt : Stmt {
     Token while_token;
     ExprPtr condition;
-    StmtPtr body;
+    ExprPtr body;
 
-    WhileStmt(Token while_token, ExprPtr cond, StmtPtr body)
+    WhileStmt(Token while_token, ExprPtr cond, ExprPtr body)
         : while_token(std::move(while_token)),
           condition(std::move(cond)),
           body(std::move(body)) {}
     void accept(StmtVisitor& v) const override;
 };
 
-// for (init; condition; update) body
+// for (init; condition; update) body   (body is a block expression)
 struct ForStmt : Stmt {
     Token for_token;
     StmtPtr init;       // always a LetStmt (scoped to the loop)
     ExprPtr condition;
     ExprPtr update;
-    StmtPtr body;
+    ExprPtr body;
 
-    ForStmt(Token ft, StmtPtr init, ExprPtr cond, ExprPtr upd, StmtPtr body)
+    ForStmt(Token ft, StmtPtr init, ExprPtr cond, ExprPtr upd, ExprPtr body)
         : for_token(std::move(ft)), init(std::move(init)),
           condition(std::move(cond)), update(std::move(upd)), body(std::move(body)) {}
     void accept(StmtVisitor& v) const override;
@@ -279,6 +284,8 @@ struct ExprVisitor {
     virtual void visit_grouping_expr(const GroupingExpr&) = 0;
     virtual void visit_call_expr(const CallExpr&) = 0;
     virtual void visit_fn_expr(const FnExpr&) = 0;
+    virtual void visit_block_expr(const BlockExpr&) = 0;
+    virtual void visit_if_expr(const IfExpr&) = 0;
     virtual void visit_array_expr(const ArrayExpr&) = 0;
     virtual void visit_index_expr(const IndexExpr&) = 0;
     virtual void visit_record_expr(const RecordExpr&) = 0;
@@ -290,9 +297,7 @@ struct StmtVisitor {
 
     virtual void visit_fn_decl_stmt(const FnDeclStmt&) = 0;
     virtual void visit_return_stmt(const ReturnStmt&) = 0;
-    virtual void visit_block_stmt(const BlockStmt&) = 0;
     virtual void visit_let_stmt(const LetStmt&) = 0;
-    virtual void visit_if_stmt(const IfStmt&) = 0;
     virtual void visit_while_stmt(const WhileStmt&) = 0;
     virtual void visit_for_stmt(const ForStmt&) = 0;
     virtual void visit_break_stmt(const BreakStmt&) = 0;
@@ -310,6 +315,8 @@ inline void LogicalExpr::accept(ExprVisitor& v) const { v.visit_logical_expr(*th
 inline void GroupingExpr::accept(ExprVisitor& v) const { v.visit_grouping_expr(*this); }
 inline void CallExpr::accept(ExprVisitor& v) const { v.visit_call_expr(*this); }
 inline void FnExpr::accept(ExprVisitor& v) const { v.visit_fn_expr(*this); }
+inline void BlockExpr::accept(ExprVisitor& v) const { v.visit_block_expr(*this); }
+inline void IfExpr::accept(ExprVisitor& v) const { v.visit_if_expr(*this); }
 inline void ArrayExpr::accept(ExprVisitor& v) const { v.visit_array_expr(*this); }
 inline void IndexExpr::accept(ExprVisitor& v) const { v.visit_index_expr(*this); }
 inline void RecordExpr::accept(ExprVisitor& v) const { v.visit_record_expr(*this); }
@@ -317,9 +324,7 @@ inline void FieldExpr::accept(ExprVisitor& v) const { v.visit_field_expr(*this);
 
 inline void FnDeclStmt::accept(StmtVisitor& v) const { v.visit_fn_decl_stmt(*this); }
 inline void ReturnStmt::accept(StmtVisitor& v) const { v.visit_return_stmt(*this); }
-inline void BlockStmt::accept(StmtVisitor& v) const { v.visit_block_stmt(*this); }
 inline void LetStmt::accept(StmtVisitor& v) const { v.visit_let_stmt(*this); }
-inline void IfStmt::accept(StmtVisitor& v) const { v.visit_if_stmt(*this); }
 inline void WhileStmt::accept(StmtVisitor& v) const { v.visit_while_stmt(*this); }
 inline void ForStmt::accept(StmtVisitor& v) const { v.visit_for_stmt(*this); }
 inline void BreakStmt::accept(StmtVisitor& v) const { v.visit_break_stmt(*this); }

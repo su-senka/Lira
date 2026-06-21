@@ -43,8 +43,6 @@ namespace lira {
         StmtPtr statement();
         StmtPtr expression_statement();
         StmtPtr return_statement();
-        StmtPtr block_statement();
-        StmtPtr if_statement();
         StmtPtr while_statement();
         StmtPtr for_statement();
         StmtPtr break_statement();
@@ -61,12 +59,18 @@ namespace lira {
         ExprPtr factor();           // → unary ( ( "*" | "/" ) unary )*
         ExprPtr unary();            // → ( "!" | "-" ) unary | call
         ExprPtr call();             // → primary ( "(" arguments? ")" )*
-        ExprPtr primary();          // → literals | IDENT | "(" expr ")" | fn_expr
+        ExprPtr primary();          // → literals | IDENT | "(" expr ")" | fn_expr | if_expr | block_expr
 
-        ExprPtr fn_expr();          // → "fn" "(" parameters? ")" block_statement_as_expr
+        ExprPtr if_expr();          // → "if" "(" expr ")" block_expr ( "else" ( if_expr | block_expr ) )?
+        ExprPtr block_expr();       // → "{" stmt* tail-expr? "}"
+        ExprPtr fn_expr();          // → "fn" "(" parameters? ")" "{" body "}"
         std::vector<Token> parameters();
 
         std::vector<ExprPtr> argument_list();
+
+        // Two-token lookahead: is the upcoming "{ ... }" a record literal
+        // ("{}" or "{ ident : ...") rather than a block expression?
+        bool record_literal_ahead() const;
     };
 
 } // namespace lira
