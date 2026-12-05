@@ -1,11 +1,11 @@
-// Recursive Fibonacci. Works because fn declarations are captured as upvalues,
-// so fib can call itself from inside its own body.
-// Run: lira examples/fibonacci.li
-// Expected output: 610  (fib(15))
+// Recursive Fibonacci. fn declarations are visible inside their own body,
+// so fib can call itself.
+// Run: lira run examples/fibonacci.li
+// Expected output: 610
 
 fn fib(n) {
     if (n < 2) { return n; }
     return fib(n - 1) + fib(n - 2);
 }
 
-fib(15);
+print(fib(15));

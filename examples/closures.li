@@ -1,10 +1,9 @@
-// Closure factory: makeCounter returns a function that increments a private
-// counter each time it is called. Each counter has independent state.
-// Run: lira examples/closures.li
+// Closure factory: each counter keeps its own private state.
+// Run: lira run examples/closures.li
 // Expected output: 5
 
 fn makeCounter() {
-    let count = 0;
+    var count = 0;
     return fn() {
         count = count + 1;
         return count;
@@ -14,9 +13,9 @@ fn makeCounter() {
 let a = makeCounter();
 let b = makeCounter();
 
-a();   // a → 1
-a();   // a → 2
-b();   // b → 1  (independent from a)
-a();   // a → 3
-a();   // a → 4
-a();   // a → 5
+a();   // 1
+a();   // 2
+b();   // 1, independent from a
+a();   // 3
+a();   // 4
+print(a());

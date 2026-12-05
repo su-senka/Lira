@@ -127,9 +127,10 @@ TEST(CompilerTest, FunctionExpressionProducesNewFunction) {
     // main must emit MAKE_CLOSURE <1>
     auto& code = main.chunk.code;
     bool foundMakeClosure = false;
-    for (size_t i = 0; i + 1 < code.size(); i++) {
+    for (size_t i = 0; i + 2 < code.size(); i++) {
         if (code[i] == static_cast<uint8_t>(OpCode::MAKE_CLOSURE)) {
-            EXPECT_EQ(code[i + 1], 1); // function index
+            EXPECT_EQ(code[i + 1], 0); // function index, u16 big-endian
+            EXPECT_EQ(code[i + 2], 1);
             foundMakeClosure = true;
             break;
         }

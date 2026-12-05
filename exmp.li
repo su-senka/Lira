@@ -1,3 +1,0 @@
-let inc = fn(x) { let a = 1; return x + a; };
-
-inc(41);

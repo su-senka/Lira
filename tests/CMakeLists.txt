@@ -5,13 +5,14 @@ add_executable(lira_tests
         test_vm_closures.cpp
         test_control_flow.cpp
         test_expressions.cpp
+        test_logic.cpp
+        test_regressions.cpp
 )
 
 target_link_libraries(lira_tests
         PRIVATE
         lira_lib
-        gtest
-        gtest_main
+        GTest::gtest_main
 )
 
 include(GoogleTest)

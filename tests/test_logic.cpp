@@ -24,7 +24,7 @@ TEST_F(LogicTest, ShortCircuitAnd) {
     // false && (1/0) should be false, not an error (if we had error for div by zero)
     // Here we can check if a side effect occurs.
     std::string source = 
-        "let x = 0; "
+        "var x = 0; "
         "fn side_effect() { x = 1; return true; } "
         "let res = false && side_effect(); "
         "x;";
@@ -36,7 +36,7 @@ TEST_F(LogicTest, ShortCircuitAnd) {
 
 TEST_F(LogicTest, ShortCircuitOr) {
     std::string source = 
-        "let x = 0; "
+        "var x = 0; "
         "fn side_effect() { x = 1; return true; } "
         "let res = true || side_effect(); "
         "x;";

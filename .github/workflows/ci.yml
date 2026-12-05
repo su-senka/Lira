@@ -1,0 +1,30 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / ${{ matrix.build.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        build:
+          - { name: asan+ubsan, flags: "-DCMAKE_BUILD_TYPE=Debug -DLIRA_SANITIZE=ON" }
+          - { name: release,    flags: "-DCMAKE_BUILD_TYPE=Release" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: configure
+        run: cmake -S . -B build ${{ matrix.build.flags }}
+      - name: build
+        run: cmake --build build -j4
+      - name: test
+        run: ctest --test-dir build --output-on-failure
+        env:
+          # recursive closures form refcount cycles and leak (#2).
+          # turn leak detection back on once the cycle collector lands.
+          ASAN_OPTIONS: detect_leaks=0
