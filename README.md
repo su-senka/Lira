@@ -1,136 +1,122 @@
 # Lira
 
-Lira is a dynamically-typed, expression-oriented programming language implemented from scratch in C++20. It compiles to bytecode and runs on a custom stack-based virtual machine. The project is a deliberate learning vehicle: the source is clean, layered, and designed to be extended one feature at a time.
+[![ci](https://github.com/su-senka/Lira/actions/workflows/ci.yml/badge.svg)](https://github.com/su-senka/Lira/actions/workflows/ci.yml)
 
-## Architecture
+Small dynamically typed, expression-oriented language. Written from scratch in C++20: lexer → parser → bytecode compiler → stack VM. No dependencies besides the standard library (and googletest for tests).
 
-The pipeline is strictly separated into four stages:
-
-```
-Source text
-  └─ Lexer          → tokens  (src/lexer.hpp / .cpp)
-       └─ Parser    → AST     (src/parser.hpp / .cpp)
-            └─ Compiler → bytecode chunks  (src/compiler.hpp / .cpp)
-                 └─ VM  → Value            (src/vm.hpp / .cpp)
-```
-
-Supporting types live in `src/token.hpp`, `src/ast.hpp`, `src/value.hpp`, `src/opcode.hpp`, and `src/chunk.hpp`.
-
-## What the language supports today
-
-### Types
-| Type | Example |
-|---|---|
-| Number (double) | `42`, `3.14` |
-| Boolean | `true`, `false` |
-| String | `"hello"` |
-| Function (closure) | `fn(x) { return x + 1; }` |
-| Nil | implicit on empty `return` |
-
-### Variables
-```lira
-let x = 10;
-let name = "Lira";
-x = x + 1;   // reassignment
-```
-
-### Functions
-Named and anonymous forms are both supported. Functions are first-class values.
+It's a hobby/learning project, so expect rough edges. Roadmap is in [#28](https://github.com/su-senka/Lira/issues/28), everything else in [issues](https://github.com/su-senka/Lira/issues).
 
 ```lira
-fn square(n) {
-    return n * n;
+fn makeCounter() {
+    var count = 0;
+    return fn() { count = count + 1; return count; };
 }
 
-let double = fn(n) { return n * 2; };
+let next = makeCounter();
+next();
+next();
+
+let grade = if (next() > 2) { "big" } else { "small" };
+print(grade);   // big
 ```
 
-### Closures
-Full lexical closure with upvalues that survive the enclosing frame:
+## Build & run
 
-```lira
-let makeAdder = fn(x) {
-    return fn(y) { return x + y; };
-};
+Needs CMake 3.20+ and a C++20 compiler (clang or gcc).
 
-let add10 = makeAdder(10);
-add10(32);   // evaluates to 42
+```sh
+cmake -S . -B build
+cmake --build build
+./build/lira run examples/fibonacci.li
 ```
 
-### Control flow
-```lira
-if (x > 0) {
-    // ...
-} else if (x == 0) {
-    // ...
-} else {
-    // ...
-}
-
-let i = 0;
-while (i < 10) {
-    i = i + 1;
-}
 ```
-
-### Operators
-| Category | Operators |
-|---|---|
-| Arithmetic | `+` `-` `*` `/` |
-| Comparison | `==` `!=` `<` `<=` `>` `>=` |
-| Logical | `&&` `\|\|` `!` |
-| Unary | `-` (negate) `!` (not) |
-
-Short-circuit evaluation is implemented for `&&` and `||`.
-
-### Comments
-```lira
-// single-line comment only
-```
-
-## Running a script
-
-The VM executes a file and prints the value of the last top-level expression.
-
-```bash
-./lira script.li
-```
-
-No `print` built-in exists yet — output is the final evaluated value.
-
-## Building
-
-Requires CMake ≥ 3.20 and a C++20 compiler (Clang or GCC).
-
-```bash
-mkdir build && cd build
-cmake ..
-make
+lira run <file>     run a script
+lira check <file>   parse + compile only
+lira repl           interactive mode (each line runs on its own for now, #4)
 ```
 
 ## Tests
 
-The test suite uses Google Test (fetched automatically by CMake).
-
-```bash
-cd build
-./lira_tests
+```sh
+ctest --test-dir build --output-on-failure
 ```
 
-Test files in `tests/`:
-- `test_lexer.cpp` — tokenisation
-- `test_parser.cpp` — AST construction
-- `test_compiler.cpp` — bytecode emission
-- `test_vm_closures.cpp` — closures, upvalues, recursion
-- `test_control_flow.cpp` — if/else, while, assignment
-- `test_logic.cpp` — short-circuit `&&` / `||`
+googletest suites are in `tests/`, and every file in `examples/` runs as a test too (the `// Expected output:` line is checked). For memory bugs build with sanitizers:
 
-## VM internals
+```sh
+cmake -S . -B build-asan -DLIRA_SANITIZE=ON
+cmake --build build-asan && ctest --test-dir build-asan
+```
 
-- **Bytecode**: 1-byte opcodes with 1- or 2-byte operands. Instruction set is in `src/opcode.hpp`.
-- **Stack**: `std::vector<Value>` with a base-pointer per call frame.
-- **Closures**: each closure is a `FunctionObject` (heap-allocated via `shared_ptr`) holding captured `Upvalue` objects. Open upvalues point into the live stack; they are "closed" (value copied to the heap) when the enclosing scope exits.
-- **Constants**: up to 256 per function (1-byte index operand). Jump offsets are 16-bit.
+CI runs both the sanitizer and the release build on Linux and macOS.
+
+## The language
+
+**Values:** numbers (double), `true`/`false`, strings, `nil`, functions/closures, arrays, records.
+
+**Bindings:** `let` is immutable, `var` can be reassigned. Function params are immutable. Immutability is about the binding, not the value: `let xs = [1]; xs[0] = 2;` is fine, `xs = [2];` is a compile error.
+
+**Everything is an expression.** Blocks evaluate to their last expression (no trailing `;`), otherwise `nil`. `if` is an expression too.
+
+```lira
+let y = { let t = 3; t * t };          // 9
+let sign = if (y > 0) { 1 } else { -1 };
+```
+
+**Functions** are first class, named or anonymous, with full lexical closures.
+
+```lira
+fn add(a, b) { return a + b; }
+let twice = fn(f, x) { return f(f(x)); };
+```
+
+**Loops:** `while`, C-style `for` (loop var must be `var`), `break`, `continue`. Loop/if bodies must be braced.
+
+```lira
+for (var i = 0; i < 10; i = i + 1) {
+    if (i % 2 == 0) { continue; }
+    print(i);
+}
+```
+
+**Arrays and records** are reference values (shared, mutable contents).
+
+```lira
+let xs = [1, 2, 3];
+xs[0] = 10;
+let p = { x: 1, y: 2 };
+p.x = p.x + p.y;
+p["y"];                                 // index access works on records too
+```
+
+**Operators:** `+ - * / %`, `== != < <= > >=`, `&& || !` (short-circuit). `+` also concatenates two strings. `==` on arrays/records compares identity.
+
+**Built-ins:** `print(...)`, `type_of(v)`, `to_string(v)`, `assert(cond, msg?)`, `len(v)`, `push(arr, v)`, `pop(arr)`.
+
+**Comments:** `// line comments` only.
+
+### Known limitations
+
+- top-level functions can't reference names declared later, so no mutual recursion at top level ([#3](https://github.com/su-senka/Lira/issues/3))
+- runtime errors don't report line numbers yet ([#1](https://github.com/su-senka/Lira/issues/1))
+- reference cycles leak, values are refcounted with `shared_ptr` ([#2](https://github.com/su-senka/Lira/issues/2))
+- no string escapes, no string interpolation ([#11](https://github.com/su-senka/Lira/issues/11))
+- limits: 256 locals and 256 captured vars per function, 65536 constants
+
+## How it works
+
+```
+src/lexer     source → tokens
+src/parser    tokens → AST (recursive descent)
+src/compiler  AST → bytecode, one chunk per function
+src/vm        stack VM, call frames, upvalues
+```
+
+- 1-byte opcodes with u8/u16 big-endian operands, see `src/opcode.hpp`
+- `Value` is a `std::variant`; heap objects are `shared_ptr`
+- the compiler tracks exact stack height, so locals declared inside a block in the middle of an expression get the right slot
+- closures capture upvalues the clox way: open upvalues point into the live stack, and get closed (moved to the heap) when the scope ends or the function returns
 
 ## License
 

@@ -1,5 +1,7 @@
 build/
+cmake-build-*/
 .idea/
-cmake-build-debug
-
+.vscode/
+.cache/
+compile_commands.json
 .DS_Store

@@ -1,0 +1,14 @@
+// Blocks and if are expressions; arrays and records are reference values.
+// Run: lira run examples/expressions.li
+// Expected output: B:42
+
+let score = 85;
+let grade = if (score >= 90) { "A" } else if (score >= 80) { "B" } else { "C" };
+
+let answer = {
+    let xs = [6, 7];
+    xs[0] * xs[1]
+};
+
+let r = { grade: grade, answer: answer };
+print(r.grade + ":" + to_string(r.answer));
