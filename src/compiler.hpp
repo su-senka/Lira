@@ -63,6 +63,8 @@ private:
     struct LoopContext {
         int loop_start;                  // bytecode position of the condition check
         bool has_update;                 // true for 'for' loops
+        int body_height;                 // stack_height when the body starts
+        std::size_t body_locals;         // locals.size() when the body starts
         std::vector<int> break_jumps;    // forward-jump indices to patch at loop exit
         std::vector<int> continue_jumps; // forward-jump indices to patch at update step
     };
@@ -78,7 +80,15 @@ private:
     // Emission helpers
     void emit(OpCode op, int line);
     void emit_u8(uint8_t value, int line);
+    void emit_u16(int value, int line);          // big-endian, throws if > 0xFFFF
+    int  make_constant(const Value& v);          // add to pool, checked against the u16 limit
     int  emit_constant(const Value& v, int line);
+
+    // Emits CLOSE_UPVALUES for locals[from..] if any of them were captured by
+    // a closure. Must run before those slots are popped or overwritten.
+    void close_captured_locals(std::size_t from, int line);
+    // Unwinds the stack to the loop body's entry state (break/continue).
+    void unwind_to_loop_body(const LoopContext& ctx, int line);
 
     // Jump helpers — all jumps use a 16-bit big-endian offset operand.
     // emit_jump writes the opcode + two placeholder bytes and returns the
@@ -130,6 +140,7 @@ private:
                         int line);
 
     // Locals / upvalues
+    // Returns the index into FunctionContext::locals (NOT the stack slot), or -1.
     int resolve_local(int funcIndex, const Token& name) const;
     int resolve_upvalue(int funcIndex, const Token& name);
     int add_upvalue(FunctionContext& fn, uint8_t index, bool isLocal, bool isMutable);

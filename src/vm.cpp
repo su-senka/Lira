@@ -5,6 +5,15 @@
 
 namespace lira {
 
+// Reads a big-endian u16 operand and advances ip past it.
+static uint16_t read_u16(CallFrame& frame, const Chunk& chunk, const char* op) {
+    if (frame.ip + 1 >= chunk.code.size())
+        throw std::runtime_error(std::string(op) + " missing operand.");
+    uint16_t v = static_cast<uint16_t>((chunk.code[frame.ip] << 8) | chunk.code[frame.ip + 1]);
+    frame.ip += 2;
+    return v;
+}
+
 void VM::define_native(const std::string& name,
                        std::function<Value(std::span<Value>)> fn) {
     auto nc = std::make_shared<NativeCallable>();
@@ -231,10 +240,7 @@ bool VM::step() {
 
     switch (op) {
         case OpCode::CONSTANT: {
-            if (frame.ip >= chunk.code.size()) {
-                throw std::runtime_error("CONSTANT missing operand.");
-            }
-            uint8_t index = chunk.code[frame.ip++];
+            uint16_t index = read_u16(frame, chunk, "CONSTANT");
             if (index >= chunk.constants.size()) {
                 throw std::runtime_error("Constant index out of range.");
             }
@@ -420,10 +426,16 @@ bool VM::step() {
             break;
         }
 
-        case OpCode::LOAD_GLOBAL: {
+        case OpCode::CLOSE_UPVALUES: {
             if (frame.ip >= chunk.code.size())
-                throw std::runtime_error("LOAD_GLOBAL missing operand.");
-            uint8_t nameIdx = chunk.code[frame.ip++];
+                throw std::runtime_error("CLOSE_UPVALUES missing operand.");
+            uint8_t slot = chunk.code[frame.ip++];
+            close_upvalues(frame.base + slot);
+            break;
+        }
+
+        case OpCode::LOAD_GLOBAL: {
+            uint16_t nameIdx = read_u16(frame, chunk, "LOAD_GLOBAL");
             if (nameIdx >= chunk.constants.size())
                 throw std::runtime_error("LOAD_GLOBAL constant index out of range.");
             const auto* name = std::get_if<std::string>(&chunk.constants[nameIdx]);
@@ -437,9 +449,7 @@ bool VM::step() {
         }
 
         case OpCode::SET_GLOBAL: {
-            if (frame.ip >= chunk.code.size())
-                throw std::runtime_error("SET_GLOBAL missing operand.");
-            uint8_t nameIdx = chunk.code[frame.ip++];
+            uint16_t nameIdx = read_u16(frame, chunk, "SET_GLOBAL");
             if (nameIdx >= chunk.constants.size())
                 throw std::runtime_error("SET_GLOBAL constant index out of range.");
             const auto* name = std::get_if<std::string>(&chunk.constants[nameIdx]);
@@ -517,10 +527,7 @@ bool VM::step() {
         }
 
         case OpCode::MAKE_CLOSURE: {
-            if (frame.ip >= chunk.code.size()) {
-                throw std::runtime_error("MAKE_CLOSURE missing operand.");
-            }
-            uint8_t fnIndex = chunk.code[frame.ip++];
+            uint16_t fnIndex = read_u16(frame, chunk, "MAKE_CLOSURE");
             if (fnIndex >= functions_.size()) {
                 throw std::runtime_error("MAKE_CLOSURE function index out of range.");
             }
@@ -553,9 +560,7 @@ bool VM::step() {
         }
 
         case OpCode::MAKE_ARRAY: {
-            if (frame.ip >= chunk.code.size())
-                throw std::runtime_error("MAKE_ARRAY missing operand.");
-            uint8_t n = chunk.code[frame.ip++];
+            uint16_t n = read_u16(frame, chunk, "MAKE_ARRAY");
             auto arr = std::make_shared<ObjArray>();
             arr->data.resize(n);
             for (int i = n - 1; i >= 0; --i) {
@@ -613,9 +618,7 @@ bool VM::step() {
         }
 
         case OpCode::MAKE_RECORD: {
-            if (frame.ip >= chunk.code.size())
-                throw std::runtime_error("MAKE_RECORD missing operand.");
-            uint8_t n = chunk.code[frame.ip++];
+            uint16_t n = read_u16(frame, chunk, "MAKE_RECORD");
             auto rec = std::make_shared<ObjRecord>();
             // Stack (bottom→top): k0,v0, k1,v1, ..., k(n-1),v(n-1)
             // Pop in reverse order.
@@ -635,9 +638,7 @@ bool VM::step() {
         }
 
         case OpCode::FIELD_GET: {
-            if (frame.ip >= chunk.code.size())
-                throw std::runtime_error("FIELD_GET missing operand.");
-            uint8_t nameIdx = chunk.code[frame.ip++];
+            uint16_t nameIdx = read_u16(frame, chunk, "FIELD_GET");
             if (nameIdx >= chunk.constants.size())
                 throw std::runtime_error("FIELD_GET constant index out of range.");
             auto* name = std::get_if<std::string>(&chunk.constants[nameIdx]);
@@ -654,9 +655,7 @@ bool VM::step() {
         }
 
         case OpCode::FIELD_SET: {
-            if (frame.ip >= chunk.code.size())
-                throw std::runtime_error("FIELD_SET missing operand.");
-            uint8_t nameIdx = chunk.code[frame.ip++];
+            uint16_t nameIdx = read_u16(frame, chunk, "FIELD_SET");
             if (nameIdx >= chunk.constants.size())
                 throw std::runtime_error("FIELD_SET constant index out of range.");
             auto* name = std::get_if<std::string>(&chunk.constants[nameIdx]);

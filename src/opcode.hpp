@@ -3,8 +3,9 @@
 
 namespace lira {
 
+    // Operand widths: "u8" = 1 byte, "u16" = 2 bytes big-endian.
     enum class OpCode : uint8_t {
-        CONSTANT,
+        CONSTANT,       // u16 constant index
         POP,
 
         ADD,
@@ -27,25 +28,26 @@ namespace lira {
 
         LOAD_UPVALUE,   // Load from closure upvalue
         SET_UPVALUE,    // Set closure upvalue
+        CLOSE_UPVALUES, // u8 slot; closes open upvalues pointing at slots >= base + slot
 
         CALL,
 
-        MAKE_CLOSURE,   // Create closure from function
+        MAKE_CLOSURE,   // u16 function index; create closure from function
 
         JUMP,           // Unconditional forward jump; operand: 16-bit offset
         JUMP_IF_FALSE,  // Peek top of stack; if falsy, jump forward; operand: 16-bit offset
         LOOP,           // Unconditional backward jump; operand: 16-bit offset
 
-        LOAD_GLOBAL,    // operand: 1-byte constant index of the name string
-        SET_GLOBAL,     // operand: 1-byte constant index of the name string
+        LOAD_GLOBAL,    // u16 constant index of the name string
+        SET_GLOBAL,     // u16 constant index of the name string
 
-        MAKE_ARRAY,     // operand: 1-byte element count; pops N values → pushes array
+        MAKE_ARRAY,     // u16 element count; pops N values → pushes array
         INDEX_GET,      // pops index + object → pushes object[index]
         INDEX_SET,      // pops index + object; peeks value → sets object[index] = value
 
-        MAKE_RECORD,    // operand: 1-byte field count N; pops 2N (name,value pairs) → pushes record
-        FIELD_GET,      // operand: 1-byte name const idx; pops object → pushes field value
-        FIELD_SET,      // operand: 1-byte name const idx; pops object; peeks value → sets field
+        MAKE_RECORD,    // u16 field count N; pops 2N (name,value pairs) → pushes record
+        FIELD_GET,      // u16 name const idx; pops object → pushes field value
+        FIELD_SET,      // u16 name const idx; pops object; peeks value → sets field
 
         RETURN
     };

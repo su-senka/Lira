@@ -75,21 +75,54 @@ void Compiler::emit_loop(int loop_start, int line) {
     emit_u8(offset & 0xFF, line);
 }
 
-int Compiler::emit_constant(const Value& v, int line) {
+void Compiler::emit_u16(int value, int line) {
+    if (value < 0 || value > 0xFFFF)
+        throw std::runtime_error("Operand out of 16-bit range.");
+    emit_u8(static_cast<uint8_t>((value >> 8) & 0xFF), line);
+    emit_u8(static_cast<uint8_t>(value & 0xFF), line);
+}
+
+int Compiler::make_constant(const Value& v) {
     int index = current_func().chunk.add_constant(v);
-    emit(OpCode::CONSTANT, line);
-    emit_u8(static_cast<uint8_t>(index), line); // TODO: widen if >255 constants
+    if (index > 0xFFFF)
+        throw std::runtime_error("Too many constants in one function (limit 65536).");
     return index;
+}
+
+int Compiler::emit_constant(const Value& v, int line) {
+    int index = make_constant(v);
+    emit(OpCode::CONSTANT, line);
+    emit_u16(index, line);
+    return index;
+}
+
+void Compiler::close_captured_locals(std::size_t from, int line) {
+    const auto& locals = current_func().locals;
+    for (std::size_t i = from; i < locals.size(); ++i) {
+        if (locals[i].isCaptured) {
+            // Slots grow with declaration order, so locals[from] is the lowest.
+            emit(OpCode::CLOSE_UPVALUES, line);
+            emit_u8(static_cast<uint8_t>(locals[from].slot), line);
+            return;
+        }
+    }
+}
+
+void Compiler::unwind_to_loop_body(const LoopContext& ctx, int line) {
+    // Only emits code; compile-time locals/stack_height are left alone because
+    // whatever follows a break/continue in the same block is still compiled.
+    close_captured_locals(ctx.body_locals, line);
+    for (int i = current_func().stack_height; i > ctx.body_height; --i)
+        emit(OpCode::POP, line);
 }
 
 // ===== Locals / Upvalues =====
 
 int Compiler::resolve_local(int funcIndex, const Token& name) const {
-    const auto& fn = functions_[funcIndex];
-    const auto& locals = fn.locals;
+    const auto& locals = functions_[funcIndex].locals;
     for (int i = static_cast<int>(locals.size()) - 1; i >= 0; --i) {
         if (locals[i].name.lexeme == name.lexeme) {
-            return locals[i].slot;  // absolute stack slot, not the vector index
+            return i;
         }
     }
     return -1;
@@ -104,6 +137,8 @@ int Compiler::add_upvalue(FunctionContext& fn, uint8_t index, bool isLocal, bool
         }
     }
 
+    if (fn.upvalues.size() >= 256)
+        throw std::runtime_error("Too many captured variables in one function (limit 256).");
     fn.upvalues.push_back(UpvalueDesc{index, isLocal, isMutable});
     return static_cast<int>(fn.upvalues.size()) - 1;
 }
@@ -117,11 +152,12 @@ int Compiler::resolve_upvalue(int funcIndex, const Token& name) {
     // First, try to resolve as a local in the enclosing function.
     int localIndex = resolve_local(enclosing, name);
     if (localIndex != -1) {
-        functions_[enclosing].locals[localIndex].isCaptured = true;
-        bool mut = functions_[enclosing].locals[localIndex].isMutable;
+        Local& local = functions_[enclosing].locals[localIndex];
+        local.isCaptured = true;
+        // The VM captures by stack slot, not by position in the locals list.
         return add_upvalue(functions_[funcIndex],
-                           static_cast<uint8_t>(localIndex),
-                           /*isLocal*/true, mut);
+                           static_cast<uint8_t>(local.slot),
+                           /*isLocal*/true, local.isMutable);
     }
 
     // Then, try to resolve as an upvalue in the enclosing function.
@@ -137,6 +173,9 @@ int Compiler::resolve_upvalue(int funcIndex, const Token& name) {
 }
 
 void Compiler::add_local(const Token& name, bool isMutable, int slot) {
+    // Slots are addressed with a 1-byte operand (LOAD_LOCAL/SET_LOCAL/upvalues).
+    if (slot > 0xFF)
+        throw std::runtime_error("Too many local variables in one function (limit 256).");
     Local local{name, current_func().scopeDepth, false, isMutable, slot};
     current_func().locals.push_back(std::move(local));
 }
@@ -203,7 +242,7 @@ void Compiler::compile_fn_decl(const FnDeclStmt* stmt) {
     // MAKE_CLOSURE pushes the closure value onto the stack, filling the slot
     // that add_local reserved above.
     emit(OpCode::MAKE_CLOSURE, stmt->name.line);
-    emit_u8(static_cast<uint8_t>(fnIndex), stmt->name.line);
+    emit_u16(fnIndex, stmt->name.line);
     current_func().stack_height += 1;
 }
 
@@ -244,6 +283,8 @@ void Compiler::compile_block_expr(const BlockExpr* expr) {
     // the first of them, then pop the k slots above it.
     int k = static_cast<int>(current_func().locals.size() - locals_before);
     if (k > 0) {
+        // Close captured locals first: SET_LOCAL below overwrites the first slot.
+        close_captured_locals(locals_before, 0);
         int first_slot = current_func().locals[locals_before].slot;
         emit(OpCode::SET_LOCAL, 0);
         emit_u8(static_cast<uint8_t>(first_slot), 0);
@@ -270,6 +311,7 @@ void Compiler::compile_block_as_statement(const BlockExpr* expr) {
         emit(OpCode::POP, 0); // discard the trailing value
     }
 
+    close_captured_locals(locals_before, 0);
     int k = static_cast<int>(current_func().locals.size() - locals_before);
     for (int i = 0; i < k; ++i) {
         current_func().locals.pop_back();
@@ -325,7 +367,8 @@ void Compiler::compile_while(const WhileStmt* stmt) {
     emit(OpCode::POP, line);                     // pop condition (true path)
     current_func().stack_height = height;        // body runs at the base height
 
-    loop_stack_.push_back({loop_start, /*has_update*/false, {}, {}});
+    loop_stack_.push_back({loop_start, /*has_update*/false, height,
+                           current_func().locals.size(), {}, {}});
     compile_loop_body(stmt->body.get());
     LoopContext ctx = loop_stack_.back();
     loop_stack_.pop_back();
@@ -345,6 +388,7 @@ void Compiler::compile_for(const ForStmt* stmt) {
 
     // Open a scope for the init variable (a 'var' that lives across iterations).
     current_func().scopeDepth++;
+    std::size_t locals_before = current_func().locals.size();
     compile_stmt(stmt->init.get());              // outer_height + 1 (the loop var)
     int body_height = current_func().stack_height;
 
@@ -355,7 +399,8 @@ void Compiler::compile_for(const ForStmt* stmt) {
     emit(OpCode::POP, line);                      // pop condition (true path)
     current_func().stack_height = body_height;
 
-    loop_stack_.push_back({loop_start, /*has_update*/true, {}, {}});
+    loop_stack_.push_back({loop_start, /*has_update*/true, body_height,
+                           current_func().locals.size(), {}, {}});
     compile_loop_body(stmt->body.get());
     LoopContext ctx = loop_stack_.back();
     loop_stack_.pop_back();
@@ -375,7 +420,9 @@ void Compiler::compile_for(const ForStmt* stmt) {
 
     for (int idx : ctx.break_jumps) patch_jump(idx);
 
-    // Close scope: pop the init local.
+    // Close scope: pop the init local. The loop variable is shared by every
+    // iteration, so closures capturing it all see its final value.
+    close_captured_locals(locals_before, line);
     while (!current_func().locals.empty() &&
            current_func().locals.back().depth >= current_func().scopeDepth) {
         current_func().locals.pop_back();
@@ -388,6 +435,9 @@ void Compiler::compile_for(const ForStmt* stmt) {
 void Compiler::compile_break(const BreakStmt* stmt) {
     if (loop_stack_.empty())
         throw std::runtime_error("'break' outside of loop.");
+    // Drop body locals and temporaries; the loop exit expects the stack as it
+    // was when the body started.
+    unwind_to_loop_body(loop_stack_.back(), stmt->keyword.line);
     int idx = emit_jump(OpCode::JUMP, stmt->keyword.line);
     loop_stack_.back().break_jumps.push_back(idx);
 }
@@ -396,6 +446,7 @@ void Compiler::compile_continue(const ContinueStmt* stmt) {
     if (loop_stack_.empty())
         throw std::runtime_error("'continue' outside of loop.");
     LoopContext& ctx = loop_stack_.back();
+    unwind_to_loop_body(ctx, stmt->keyword.line);
     if (ctx.has_update) {
         // Jump forward to the update step (patched by compile_for).
         int idx = emit_jump(OpCode::JUMP, stmt->keyword.line);
@@ -482,10 +533,10 @@ void Compiler::compile_literal(const LiteralExpr* expr) {
 
 void Compiler::compile_variable(const VariableExpr* expr) {
     // Try local first.
-    int localSlot = resolve_local(current_, expr->name);
-    if (localSlot >= 0) {
+    int local = resolve_local(current_, expr->name);
+    if (local >= 0) {
         emit(OpCode::LOAD_LOCAL, /*line*/0);
-        emit_u8(static_cast<uint8_t>(localSlot), /*line*/0);
+        emit_u8(static_cast<uint8_t>(current_func().locals[local].slot), /*line*/0);
         return;
     }
 
@@ -498,9 +549,9 @@ void Compiler::compile_variable(const VariableExpr* expr) {
     }
 
     // Fall through to global lookup at runtime.
-    int nameIdx = current_func().chunk.add_constant(Value{std::string(expr->name.lexeme)});
+    int nameIdx = make_constant(Value{std::string(expr->name.lexeme)});
     emit(OpCode::LOAD_GLOBAL, /*line*/0);
-    emit_u8(static_cast<uint8_t>(nameIdx), /*line*/0);
+    emit_u16(nameIdx, /*line*/0);
 }
 
 void Compiler::compile_unary(const UnaryExpr* expr) {
@@ -523,14 +574,15 @@ void Compiler::compile_binary(const BinaryExpr* expr) {
         compile_expr(expr->right.get());  // value stays on stack as the expression result
 
         if (auto var = dynamic_cast<const VariableExpr*>(expr->left.get())) {
-            int slot = resolve_local(current_, var->name);
-            if (slot >= 0) {
-                if (!current_func().locals[slot].isMutable)
+            int local = resolve_local(current_, var->name);
+            if (local >= 0) {
+                const Local& l = current_func().locals[local];
+                if (!l.isMutable)
                     throw std::runtime_error(
                         "Cannot reassign immutable binding '" +
                         std::string(var->name.lexeme) + "'. Declare it with 'var' to allow reassignment.");
                 emit(OpCode::SET_LOCAL, expr->op.line);
-                emit_u8(static_cast<uint8_t>(slot), expr->op.line);
+                emit_u8(static_cast<uint8_t>(l.slot), expr->op.line);
                 return;
             }
             int up = resolve_upvalue(current_, var->name);
@@ -561,9 +613,9 @@ void Compiler::compile_binary(const BinaryExpr* expr) {
         if (auto fld = dynamic_cast<const FieldExpr*>(expr->left.get())) {
             // stack: [value], then push object for FIELD_SET
             compile_expr(fld->object.get());
-            int nameIdx = current_func().chunk.add_constant(Value{std::string(fld->name.lexeme)});
+            int nameIdx = make_constant(Value{std::string(fld->name.lexeme)});
             emit(OpCode::FIELD_SET, expr->op.line);
-            emit_u8(static_cast<uint8_t>(nameIdx), expr->op.line);
+            emit_u16(nameIdx, expr->op.line);
             return;
         }
 
@@ -626,9 +678,10 @@ void Compiler::compile_call(const CallExpr* expr) {
         compile_expr(arg.get());
     }
 
-    uint8_t argc = static_cast<uint8_t>(expr->arguments.size());
+    if (expr->arguments.size() > 255)
+        throw std::runtime_error("Too many arguments in call (limit 255).");
     emit(OpCode::CALL, /*line*/0);
-    emit_u8(argc, /*line*/0);
+    emit_u8(static_cast<uint8_t>(expr->arguments.size()), /*line*/0);
 }
 
 // ===== Function compilation =====
@@ -638,7 +691,7 @@ void Compiler::compile_array_expr(const ArrayExpr* expr) {
         compile_expr(elem.get());
     }
     emit(OpCode::MAKE_ARRAY, expr->bracket.line);
-    emit_u8(static_cast<uint8_t>(expr->elements.size()), expr->bracket.line);
+    emit_u16(static_cast<int>(expr->elements.size()), expr->bracket.line);
 }
 
 void Compiler::compile_index_expr(const IndexExpr* expr) {
@@ -649,21 +702,21 @@ void Compiler::compile_index_expr(const IndexExpr* expr) {
 
 void Compiler::compile_record_expr(const RecordExpr* expr) {
     for (const auto& [key, val] : expr->fields) {
-        // Push key as a string constant, then the value.
-        int nameIdx = current_func().chunk.add_constant(Value{std::string(key.lexeme)});
-        emit(OpCode::CONSTANT, key.line);
-        emit_u8(static_cast<uint8_t>(nameIdx), key.line);
+        // Push key as a string constant, then the value. The key is a real
+        // stack slot, so keep stack_height in sync for any locals in `val`.
+        emit_constant(Value{std::string(key.lexeme)}, key.line);
+        current_func().stack_height += 1;
         compile_expr(val.get());
     }
     emit(OpCode::MAKE_RECORD, expr->brace.line);
-    emit_u8(static_cast<uint8_t>(expr->fields.size()), expr->brace.line);
+    emit_u16(static_cast<int>(expr->fields.size()), expr->brace.line);
 }
 
 void Compiler::compile_field_expr(const FieldExpr* expr) {
     compile_expr(expr->object.get());
-    int nameIdx = current_func().chunk.add_constant(Value{std::string(expr->name.lexeme)});
+    int nameIdx = make_constant(Value{std::string(expr->name.lexeme)});
     emit(OpCode::FIELD_GET, expr->name.line);
-    emit_u8(static_cast<uint8_t>(nameIdx), expr->name.line);
+    emit_u16(nameIdx, expr->name.line);
 }
 
 // compile_fn_expr: called when encountering fn(params) { body }
@@ -673,7 +726,7 @@ void Compiler::compile_fn_expr(const FnExpr* expr) {
 
     // Emit a MAKE_CLOSURE instruction with the function index operand.
     emit(OpCode::MAKE_CLOSURE, expr->fn_token.line);
-    emit_u8(static_cast<uint8_t>(fnIndex), expr->fn_token.line);
+    emit_u16(fnIndex, expr->fn_token.line);
 }
 
 // compile_function: Creates a new function context, compiles the body,
@@ -702,10 +755,17 @@ int Compiler::compile_function(const std::vector<Token>& params,
     int enclosing = current_;
     current_ = fnIndex;
 
+    // Loops don't cross function boundaries: `break` inside a closure must not
+    // see the loop the closure is defined in.
+    std::vector<LoopContext> outer_loops = std::move(loop_stack_);
+    loop_stack_.clear();
+
     // Compile function body (statements, not a single expression).
     for (const auto& stmt : body) {
         compile_stmt(stmt.get());
     }
+
+    loop_stack_ = std::move(outer_loops);
 
     // Ensure function ends with RETURN (if not already present).
     // Note: explicit returns are now required, but we add a safety return.

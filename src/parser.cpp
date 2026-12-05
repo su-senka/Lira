@@ -274,7 +274,10 @@ ExprPtr Parser::block_expr() {
 
     while (!check(TokenType::RIGHT_BRACE) && !is_at_end()) {
         // Declarations and non-expression statements consume their own terminator.
-        if (check(TokenType::LET) || check(TokenType::VAR) || check(TokenType::FN) ||
+        // An anonymous `fn(...)` is an expression and may be the block's tail.
+        bool named_fn = check(TokenType::FN) && current + 1 < tokens.size() &&
+                        tokens[current + 1].type == TokenType::IDENTIFIER;
+        if (check(TokenType::LET) || check(TokenType::VAR) || named_fn ||
             check(TokenType::RETURN) || check(TokenType::WHILE) || check(TokenType::FOR) ||
             check(TokenType::BREAK) || check(TokenType::CONTINUE)) {
             statements.push_back(declaration());
